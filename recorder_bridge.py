@@ -1,0 +1,417 @@
+"""Observe Tableau settings and write user-requested exports to Downloads."""
+import hashlib, hmac, http.client, json, os, re, secrets, urllib.parse
+from datetime import datetime, timezone
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+PORT = 48372
+ROOT = Path.home() / 'Library/Application Support/Tableau'
+SORTS = {'shelf-sort','shelf-sort-v2','single-value-per-nest-shelf-sort',
+         'computed-sort','manual-sort','alphabetic-sort','natural-sort'}
+LABELS = {'sum':'合計','avg':'平均','average':'平均','median':'中央値','min':'最小','max':'最大',
+          'minimum':'最小','maximum':'最大','constant':'定数','total':'合計','count':'カウント',
+          'per-cell':'セルごと','per-pane':'ペインごと','entire-table':'表全体','per-table':'表全体',
+          'rows':'行','columns':'列','asc':'昇順','desc':'降順','ascending':'昇順','descending':'降順',
+          'manual-sort':'手動','alphabetic-sort':'アルファベット順','natural-sort':'自然順'}
+
+def label(x):
+    return LABELS.get(x.lower(), x)
+
+def compact(value, limit=8000):
+    text = re.sub(r'\s+', ' ', str('' if value is None else value)).strip()
+    return text if len(text) <= limit else text[:limit] + '…（省略）'
+
+def exact_text(value, limit=8000):
+    text = str('' if value is None else value).replace('\r\n','\n').replace('\r','\n').strip()
+    return text if len(text) <= limit else text[:limit] + '…（省略）'
+
+def node_detail(node):
+    parts=[]
+    text=exact_text(''.join(node.itertext()))
+    if text: parts.append('文面・値: '+text)
+    for item in node.iter():
+        attrs=sorted((k,v) for k,v in item.attrib.items()
+                     if k.lower() not in ('id','z-order'))
+        if attrs:
+            parts.append(item.tag+': '+' / '.join(k+'='+exact_text(v,4000) for k,v in attrs))
+    return exact_text(' ｜ '.join(parts)) or '設定あり'
+
+def attribute_detail(values):
+    return ' ｜ '.join(k+'='+exact_text(v,1500) for k,v in sorted(values.items()))
+
+def field(x):
+    name = x.rsplit('].[',1)[-1].strip('[]')
+    parts = name.split(':')
+    if len(parts)<3: return name
+    title = ':'.join(parts[1:-1])
+    return title if parts[0] in ('none','usr','attr') else label(parts[0])+'('+title+')'
+
+def extract(doc):
+    if b'<!DOCTYPE' in doc.upper(): raise ValueError()
+    root = ET.fromstring(doc)
+    if root.tag!='worksheet' or root.find('table') is None: raise ValueError()
+    output = []
+    for e in root.find('table').iter():
+        a=e.attrib
+        if e.tag=='reference-line' and a.get('axis-column'):
+            kind='リファレンスライン'
+            target=field(a['axis-column'])
+            uid=a.get('id',a['axis-column'])
+            values=[label(a.get('formula','')),field(a.get('reference-parameter') or a.get('value-column','')),
+                    label(a.get('scope',''))]
+            if a.get('formula')=='constant':
+                values[1]=a.get('value') or a.get('constant-value') or node_detail(e)
+        elif e.tag in SORTS:
+            col=a.get('dimension-to-sort') or a.get('column') or a.get('field')
+            if not col: continue
+            kind='並べ替え'
+            target=field(col)
+            uid=col+'|'+a.get('shelf','')
+            by=field(a.get('measure-to-sort-by') or a.get('using',''))
+            values=[label(a.get('shelf','')),by+' 基準' if by else '',
+                    label(a.get('direction','')),LABELS.get(e.tag,'')]
+        else: continue
+        # Keep only a session-local signature for opaque values like manual group order.
+        raw=[(x.tag,sorted((k,v) for k,v in x.attrib.items() if k not in ('id','z-order')),
+              (x.text or '').strip()) for x in e.iter()]
+        detail = node_detail(e) if kind == 'リファレンスライン' else ' / '.join(filter(None,values))
+        output.append(dict(kind=kind,field=target,key=signature(kind+uid),
+                           state=signature(repr(raw)),detail=compact(detail) or '設定あり'))
+    return output
+
+salt=secrets.token_bytes(32)
+def signature(text):
+    return hmac.new(salt,text.encode(),'sha256').hexdigest()[:24]
+
+def write_export(file_format, content, directory=None):
+    if file_format not in ('csv','json') or not isinstance(content,str):
+        raise ValueError('CSV または JSON の文字列を指定してください')
+    folder = Path(directory) if directory is not None else Path.home()/'Downloads'
+    if not folder.is_dir(): raise OSError('ダウンロードフォルダがありません')
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+    base = 'Tableau-'+stamp
+    for suffix in range(100):
+        name = base+('' if suffix==0 else '-'+str(suffix))+'.'+file_format
+        path = folder/name
+        try: fd = os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        except FileExistsError: continue
+        try:
+            with os.fdopen(fd,'wb') as output:
+                output.write(content.encode('utf-8'))
+                output.flush()
+                os.fsync(output.fileno())
+        except OSError:
+            path.unlink(missing_ok=True)
+            raise
+        return name
+    raise OSError('保存先のファイル名を確保できません')
+
+def session():
+    found=[]
+    for folder in (ROOT/'Tableau/ExternalApi',ROOT/'ExternalApi'):
+        for file in folder.glob('*.json'):
+            try:
+                d=json.loads(file.read_text())
+                if d['schemaVersion']!=1 or str(d['pid'])!=file.stem or d['pid']<=0: continue
+                os.kill(d['pid'],0)
+                u=urllib.parse.urlsplit(d['baseUrl'])
+                if u.scheme=='http' and u.hostname=='127.0.0.1' and u.port:
+                    found.append((u.port,d['token'],d['instanceId']))
+            except (OSError,ValueError,KeyError,TypeError): continue
+    found=list(dict.fromkeys(found))
+    if len(found)!=1: raise RuntimeError('Tableau Desktop の接続を1つにしてください')
+    return found[0]
+
+SETTING_NODES = {
+    'customized-label': ('ラベル文面', '文面・フィールド・書式'),
+    'label-data': ('ラベル', 'ラベルに使うフィールド'),
+    'mark-labels': ('ラベル', '個別マークの表示・位置'),
+    'customized-tooltip': ('ツールヒント文面', '文面・埋め込みフィールド・書式'),
+    'subtotals': ('小計', '対象フィールド'),
+    'table-calc': ('表計算', '計算方法・方向・対象'),
+    'table-calculations': ('表計算', 'シートの設定'),
+    'trendline': ('トレンドライン', 'モデル・設定'),
+    'forecast-specification': ('予測', 'モデル・設定'),
+    'annotation': ('注釈', '内容・位置・書式'),
+    'axis-title-node': ('軸タイトル', 'タイトル設定'),
+    'axis-extent-node': ('軸範囲', '範囲設定'),
+    'axis': ('軸', '範囲・目盛り・タイトル'),
+    'title': ('タイトル', '文面・書式'),
+    'caption': ('キャプション', '文面・書式'),
+    'action': ('アクション', 'ソース・対象・実行条件'),
+    'filter': ('フィルター条件', '条件・選択内容'),
+    'pages': ('ページ', 'ページ設定'),
+}
+STYLE_NAMES = {
+    'mark-labels-show': ('ラベル表示', 'マークラベル'),
+    'mark-labels-mode': ('ラベル表示対象', '対象マーク'),
+    'mark-labels-cull': ('ラベル重なり', '重なりの制御'),
+    'display-field-labels': ('ヘッダー', 'フィールドラベル'),
+    'mark-color': ('マークの色', '色'),
+    'mark-transparency': ('マークの透明度', '透明度'),
+    'in-tooltip': ('ツールヒント', 'フィールドの表示'),
+}
+SAFE_VALUES = {'true': 'オン', 'false': 'オフ', 'on': 'オン', 'off': 'オフ',
+               'auto': '自動', 'all': 'すべて', 'always': '常に表示', 'none': 'なし',
+               'selected': '選択中', 'minmax': '最小・最大', 'sum': '合計',
+               'avg': '平均', 'average': '平均', 'min': '最小', 'max': '最大'}
+
+def shape(node, excluded=()):
+    return (node.tag, sorted((k,v) for k,v in node.attrib.items() if k not in excluded),
+            (node.text or '').strip(), [shape(child, excluded) for child in node])
+
+def parse_document(doc):
+    if b'<!DOCTYPE' in doc.upper(): raise ValueError()
+    return ET.fromstring(doc)
+
+def structure_items(root, inventory, active_name, active_document=None, live_sources=None):
+    rows = []
+    def add(kind, target, key, raw, detail, baseline=False):
+        rows.append(dict(kind=kind, field=target, key=signature(repr((kind,key))),
+                         state=signature(repr(raw)), detail=detail, baseline=baseline,
+                         scope='sheet' if key[0] in ('worksheet','card') else 'workbook'))
+
+    for group in ('worksheets','dashboards','storyboards'):
+        for entry in inventory.get(group, []):
+            add('シート', entry['name'], ('tab',entry['id']),
+                [entry['name'],entry.get('hidden'),entry.get('index')], 'タブ名・表示・順序')
+
+    def inspect(node, scope, target, rule=''):
+        siblings = {}
+        for child in node:
+            tag = child.tag
+            a = child.attrib
+            named = next((a[k] for k in ('id','name','column','field','attr') if k in a),'')
+            occurrence = siblings.get((tag,named),0)
+            siblings[tag,named] = occurrence+1
+            key = (*scope,(tag,named,occurrence))
+            view_attrs = {k:v for k,v in a.items()
+                          if re.search(r'(^fit$|fit.?mode|view.?size|size.?mode|zoom|scale|display.?mode)',k,re.I)}
+            if view_attrs:
+                add('ビュー表示サイズ',target,(*key,('view-size',)),view_attrs,
+                    attribute_detail(view_attrs))
+            if tag.lower() in ('fit','fit-mode','view-fit','view-size','view-size-setting','zoom'):
+                add('ビュー表示サイズ',target,(*key,('view-size-node',)),shape(child),node_detail(child))
+            if tag == 'style-rule':
+                inspect(child,key,target,a.get('element','')); continue
+            if tag == 'reference-line':
+                if any(a.get(k) for k in ('boxplot-whisker-type','paired-id','paired-distribution-id')):
+                    kind = '箱ひげ図' if a.get('boxplot-whisker-type') else 'リファレンスバンド・分布'
+                    add(kind,target,key,shape(child),'軸・範囲・集計')
+                continue
+            if tag == 'format':
+                attr = a.get('attr','')
+                attr_rule = (attr+' '+rule).lower()
+                if attr in STYLE_NAMES:
+                    kind,detail = STYLE_NAMES[attr]
+                elif 'total' in attr_rule:
+                    kind,detail = ('小計' if 'subtotal' in attr_rule else '総計'),attr
+                elif 'axis' in attr_rule or 'header' in attr_rule:
+                    kind,detail = '軸・ヘッダー',attr
+                elif 'tooltip' in attr_rule:
+                    kind,detail = 'ツールヒント書式',attr
+                elif 'label' in attr_rule:
+                    kind,detail = 'ラベル書式',attr
+                elif 'mark' in attr_rule:
+                    kind,detail = 'マーク書式',attr
+                else:
+                    kind,detail = 'シート・ブック書式',attr
+                raw = a.get('value','')
+                visible = SAFE_VALUES.get(raw.lower(), raw)
+                add(kind,target,key,shape(child),detail+(' = '+visible if visible else ''))
+                continue
+            if tag in ('rows','cols'):
+                total = {k:v for k,v in a.items() if 'total' in k.lower()}
+                enabled = total.pop('total','false')
+                title = '列の総計' if tag == 'rows' else '行の総計'
+                detail = ' / '.join([SAFE_VALUES.get(enabled.lower(),enabled)] +
+                                    [attr+' '+SAFE_VALUES.get(value.lower(),value)
+                                     for attr,value in sorted(total.items())])
+                add('総計',title,key,[enabled, sorted(total.items())],detail)
+                header = sorted((k,v) for k,v in a.items() if 'header' in k or 'label' in k)
+                if header:
+                    add('ヘッダー', '行' if tag == 'rows' else '列',key,header,'表示設定')
+            if tag == 'zone':
+                layout = {k:v for k,v in a.items() if k in ('x','y','w','h','width','height','type','type-v2','param','name','fixed-size','show-title','is-floating','is-visible','visible','show','visibility','use-as-filter','z-order')}
+                add('ダッシュボード要素',a.get('name') or target,key,sorted(layout.items()),
+                    attribute_detail(layout) or '配置・サイズ・表示')
+            elif scope[0]=='dashboard' and tag.lower() in ('size','dashboard-size','device-layout','sizing'):
+                add('ダッシュボード表示サイズ',target,key,shape(child),node_detail(child))
+            elif tag in ('color','shape','size','text','tooltip') and node.tag=='encodings':
+                if len(child) or any(k not in ('column','encoding-id','id','name') for k in a):
+                    add('マークの割り当て',target,key,shape(child),'色・形・サイズ・テキスト・ツールヒント')
+            elif tag == 'tooltip-style':
+                continue
+            elif tag in SETTING_NODES:
+                kind,detail = SETTING_NODES[tag]
+                add(kind,field(a.get('column','')) or target,key,shape(child),node_detail(child) or detail)
+                continue
+            elif 'total' in tag and tag not in ('tableau','subtotals'):
+                add('総計',target,key,shape(child),node_detail(child) or tag)
+                continue
+            elif tag in ('mark-sizing','mark-size'):
+                add('マークサイズ',target,key,shape(child),node_detail(child))
+                continue
+            inspect(child,key,target,rule)
+
+    worksheets = root.findall('worksheets/worksheet')
+    for saved_sheet in worksheets:
+        sheet = saved_sheet
+        if active_document is not None and active_document.tag=='worksheet' and saved_sheet.get('name')==active_name:
+            sheet = active_document
+        sheet_name = sheet.get('name','シート')
+        baseline = active_document is not None and active_document.tag=='worksheet' and sheet_name==active_name
+        for item in extract(ET.tostring(sheet)):
+            item.update(baseline=baseline,scope='sheet')
+            item['field'] = sheet_name+' / '+item['field']
+            item['key'] = signature(sheet_name+'|'+item['key'])
+            rows.append(item)
+        tooltip = sheet.find('.//tooltip-style')
+        mode = tooltip.get('tooltip-mode','auto') if tooltip is not None else 'auto'
+        detail = 'オフ' if mode in ('none','off','false') else 'オン' if mode == 'auto' else 'オン / '+mode
+        add('ツールヒント表示',sheet_name,('worksheet',sheet_name,'tooltip-mode'),mode,detail)
+        inspect(sheet,('worksheet',sheet_name),sheet_name)
+    for dashboard in root.findall('dashboards/dashboard'):
+        name = dashboard.get('name','ダッシュボード')
+        if active_document is not None and active_document.tag=='dashboard' and name==active_name:
+            dashboard=active_document
+        inspect(dashboard,('dashboard',name),name)
+    for action_scope in root.findall('actions'):
+        inspect(action_scope,('workbook-actions',),'ブック')
+    for style in root.findall('style'):
+        inspect(style,('workbook-style',),'ブック')
+    for window in root.findall('windows/window'):
+        if window.get('name')==active_name:
+            inspect(window,('window',active_name),active_name)
+            for card in window.findall('.//card'):
+                if card.get('type') in ('title','caption'):
+                    add('タイトル・キャプション',active_name,
+                        ('card',card.get('type')),shape(card),node_detail(card))
+    sources = live_sources if live_sources is not None else [
+        (source.get('name',''), source) for source in root.findall('datasources/datasource')
+    ]
+    for name, datasource in sources:
+        for column in datasource.findall('column'):
+            a = column.attrib
+            internal = a.get('name','')
+            title = a.get('caption') or field(internal)
+            key = (name,internal)
+            calc = column.find('calculation')
+            if datasource.get('name')=='Parameters' or 'param-domain-type' in a:
+                add('パラメーター値',title,key,a.get('value',''),
+                    '現在値: '+compact(a.get('value','（値なし）')))
+            if calc is not None:
+                add('計算フィールド',title,key,shape(calc),node_detail(calc))
+            defaults = tuple((k,v) for k,v in sorted(a.items()) if k in ('caption','datatype','role','type','default-format','aggregation','default-aggregation','semantic-role','hidden','default-sort'))
+            setting_nodes = [shape(c) for c in column if c.tag in SORTS or c.tag in ('aliases','style','default-format')]
+            add('フィールド定義',title,key,[defaults,setting_nodes],'名前・ロール・型・既定値')
+    return rows
+
+def current():
+    port,token,instance=session()
+    def get(path):
+        conn=http.client.HTTPConnection('127.0.0.1',port,timeout=2)
+        try:
+            conn.request('GET','/v0/workbook'+path,headers={'User-Agent':'TableauRecorder/1.3','Authorization':'Bearer '+token})
+            response=conn.getresponse()
+            if response.status!=200: raise ValueError()
+            data=response.read(8*1024*1024+1)
+            if len(data)>8*1024*1024: raise ValueError()
+            return data
+        finally: conn.close()
+    w=json.loads(get(''))
+    group, active = next(((group,s) for group in ('worksheets','dashboards','storyboards')
+                         for s in w.get(group,[]) if s.get('isActiveSheet')), (None,None))
+    name = active['name'] if active else ''
+    root = parse_document(get('/document'))
+    if root.tag != 'workbook': raise ValueError()
+    active_document = parse_document(get('/'+group+'/'+urllib.parse.quote(active['id'],safe='')+'/document')) if active and group in ('worksheets','dashboards') else None
+    sources = []
+    try:
+        catalog = json.loads(get('/datasources'))['datasources']
+    except (ValueError, OSError, KeyError):
+        catalog = None
+    if catalog is not None:
+        embedded = root.findall('datasources/datasource')
+        for source in catalog:
+            source_id = source['id']
+            encoded_id = urllib.parse.quote(urllib.parse.unquote(source_id),safe='')
+            try:
+                live = parse_document(get('/datasources/'+encoded_id+'/document'))
+                if live.tag != 'datasource': raise ValueError()
+            except (ValueError, OSError, ET.ParseError):
+                names = {source.get('name'), source.get('caption'), urllib.parse.unquote(source_id)}
+                live = next((item for item in embedded if item.get('name') in names
+                             or item.get('caption') in names), None)
+                if live is None: continue
+            sources.append((source_id,live))
+    book_identity = signature(instance + str(w.get('location')) + w['title'])
+    return dict(book=w['title'],sheet=name,bookIdentity=book_identity,
+                identity=signature(instance + str(w.get('location')) + w['title'] +
+                                   (active['id'] if active else '')),
+                items=structure_items(root,w,name,active_document,sources if catalog is not None else None),version='1.4')
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def respond(self,status,body):
+        self.send_response(status)
+        self.send_header('Access-Control-Allow-Origin','*')
+        self.send_header('Access-Control-Allow-Headers','X-Recorder-Key, Content-Type')
+        self.send_header('Access-Control-Allow-Methods','GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Private-Network','true')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Type','application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+    def do_OPTIONS(self):
+        if self.path not in ('/state','/export'):
+            return self.respond(404,{})
+        self.respond(200,{})
+    def authorized(self):
+        return (self.headers.get('Host')=='127.0.0.1:'+str(PORT)
+                and hmac.compare_digest(self.headers.get('X-Recorder-Key','').encode(),self.server.key))
+    def do_GET(self):
+        if self.path!='/state' or not self.authorized():
+            return self.respond(403,{})
+        try: result=current()
+        except RuntimeError as err: return self.respond(503,{'error':str(err)})
+        except Exception: return self.respond(503,{'error':'シート構造を取得できません'})
+        self.respond(200,result)
+    def do_POST(self):
+        if self.path!='/export' or not self.authorized():
+            # Drain a bounded request body before closing. Otherwise macOS may
+            # reset the connection while the client is reading the 403 response.
+            try: length = int(self.headers.get('Content-Length','0'))
+            except ValueError: length = 0
+            if 0 < length <= 32*1024*1024: self.rfile.read(length)
+            return self.respond(403,{})
+        if self.headers.get_content_type()!='application/json':
+            return self.respond(415,{'error':'JSON 形式で送信してください'})
+        try: length = int(self.headers.get('Content-Length','0'))
+        except ValueError: return self.respond(400,{'error':'リクエストを読み取れません'})
+        if length<=0 or length>32*1024*1024:
+            return self.respond(413,{'error':'ファイルが大きすぎます'})
+        try:
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload,dict): raise ValueError('エクスポート内容が不正です')
+            name = write_export(payload.get('format'),payload.get('content'),
+                                getattr(self.server,'download_directory',None))
+        except (ValueError,TypeError,json.JSONDecodeError) as err:
+            return self.respond(400,{'error':str(err) or 'エクスポート内容が不正です'})
+        except OSError:
+            return self.respond(500,{'error':'ダウンロードフォルダに保存できません'})
+        self.respond(201,{'filename':name})
+
+def serve(path):
+    key=Path(path).read_text().strip()
+    if not re.fullmatch('[a-f0-9]{64}',key): raise ValueError('Install.command を実行してください')
+    with HTTPServer(('127.0.0.1',PORT),Handler) as server:
+        server.key=key.encode()
+        print('詳細記録の接続待ちです。Tableau で記録を開始してください。終了は Control+C。',flush=True)
+        try: server.serve_forever()
+        except KeyboardInterrupt: pass
+
+if __name__=='__main__':
+    import sys
+    serve(sys.argv[1])

@@ -1,0 +1,7 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+dist/
+*.zip
+runtime/
+extension/local.tableau.recorder/content/pair.js

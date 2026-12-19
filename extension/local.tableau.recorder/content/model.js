@@ -1,0 +1,206 @@
+const roles = {
+  color: "色",
+  size: "サイズ",
+  detail: "詳細",
+  label: "ラベル",
+  tooltip: "ツールヒント",
+  shape: "形状",
+  path: "パス",
+  angle: "角度",
+  geometry: "ジオメトリ",
+};
+function valueText(value) {
+  if (value == null) return "なし";
+  if (typeof value === "object") {
+    if (value.hasAlias && value.aliasValue != null)
+      return String(value.aliasValue);
+    if (value.formattedValue != null) return String(value.formattedValue);
+    if (value.value != null) return String(value.value);
+    if (value.nativeValue != null) return String(value.nativeValue);
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+function filterDescription(filter) {
+  const type = String(filter.filterType || "");
+  if (/categorical|hierarchical/i.test(type)) {
+    const all = filter.isAllSelected === true;
+    const values = (filter.appliedValues || []).map(valueText);
+    const mode = filter.isExcludeMode ? "除外" : "含める";
+    return [mode, all ? "すべて" : values.length ? values.join(", ") : "選択なし"].join("：");
+  }
+  if (/range/i.test(type))
+    return [
+      "範囲",
+      valueText(filter.minValue),
+      "〜",
+      valueText(filter.maxValue),
+      filter.includeNullValues ? "（Nullを含む）" : "",
+    ].filter(Boolean).join(" ");
+  if (/relative/i.test(type))
+    return [
+      "相対日付",
+      valueText(filter.anchorDate),
+      filter.periodType,
+      filter.rangeType,
+      filter.rangeN == null ? "" : String(filter.rangeN),
+    ].filter(Boolean).join(" ");
+  const values = (filter.appliedValues || []).map(valueText);
+  return [type || "フィルター", ...values].join("：");
+}
+function viewSize(sheet, spec) {
+  const state = {};
+  const copy = (value) => {
+    try {
+      return JSON.parse(JSON.stringify(value));
+    } catch {
+      return String(value);
+    }
+  };
+  for (const key of ["size", "viewSize", "fit", "fitMode", "displaySize", "zoom", "scale"]) {
+    try {
+      if (sheet?.[key] != null) state[key] = copy(sheet[key]);
+    } catch {}
+  }
+  for (const [key, value] of Object.entries(spec || {}))
+    if (/fit|view.?size|zoom|scale/i.test(key) && value != null)
+      state[key] = copy(value);
+  return Object.keys(state).length ? state : null;
+}
+function snapshot(spec, filters, sheet) {
+  const fields = [];
+  function add(f, place) {
+    const name = f.name || f.fieldName || f.fieldId;
+    const agg = f.aggregation;
+    fields.push({
+      id: f.fieldId || name,
+      name,
+      place,
+      pos: 1 + fields.filter((x) => x.place === place).length,
+      agg,
+      kind: f.columnType,
+    });
+  }
+  spec.rowFields.forEach((f) => add(f, "行"));
+  spec.columnFields.forEach((f) => add(f, "列"));
+  spec.marksSpecifications.forEach((m, i) =>
+    m.encodings.forEach((e) =>
+      add(e.field, "マーク " + (i + 1) + " / " + (roles[e.type] || e.type)),
+    ),
+  );
+  filters.forEach((f) => add(f, "フィルター"));
+  return {
+    fields,
+    marks: spec.marksSpecifications.map((m) => m.primitiveType),
+    filters: filters.map((filter) => ({
+      id: filter.fieldId || filter.fieldName,
+      field: filter.fieldName || filter.fieldId || "フィルター",
+      worksheet: filter.worksheetName || "",
+      type: String(filter.filterType || ""),
+      detail: filterDescription(filter),
+    })),
+    viewSize: viewSize(sheet, spec),
+  };
+}
+function describe(f) {
+  return [
+    f.name,
+    ...[f.agg, f.kind].filter(
+      (v) => v && !/^(none|unknown|not-specified)$/i.test(v),
+    ),
+  ].join(" · ");
+}
+function locationOf(f) {
+  return f.place + " [" + f.pos + "]";
+}
+function changes(old, now) {
+  const out = [],
+    left = old.fields.slice(),
+    right = now.fields.slice(),
+    pairs = [];
+  for (const test of [
+    (a, b) => a.place === b.place && describe(a) === describe(b),
+    (a, b) => a.place === b.place,
+    (a, b) => describe(a) === describe(b),
+    () => true,
+  ]) {
+    for (const b of [...right]) {
+      const i = left.findIndex((a) => a.id === b.id && test(a, b));
+      if (i < 0) continue;
+      pairs.push([left.splice(i, 1)[0], b]);
+      right.splice(right.indexOf(b), 1);
+    }
+  }
+  for (const [a, b] of pairs) {
+    if (a.place !== b.place)
+      out.push(["移動", describe(b), locationOf(a) + " → " + locationOf(b)]);
+    else if (
+      a.pos !== b.pos &&
+      pairs.some(
+        ([x, y]) =>
+          x.place === a.place &&
+          y.place === a.place &&
+          (x.pos - a.pos) * (y.pos - b.pos) < 0,
+      )
+    )
+      out.push([
+        "並べ替え",
+        describe(b),
+        locationOf(a) + " → " + locationOf(b),
+      ]);
+    if (describe(a) !== describe(b))
+      out.push([
+        "変更",
+        b.name,
+        locationOf(b) + " ｜ " + describe(a) + " → " + describe(b),
+      ]);
+  }
+  left.forEach((a) => out.push(["削除", describe(a), locationOf(a)]));
+  right.forEach((b) => out.push(["配置", describe(b), locationOf(b)]));
+  for (let i = 0; i < Math.max(old.marks.length, now.marks.length); i++)
+    if (old.marks[i] !== now.marks[i])
+      out.push([
+        "種類変更",
+        "マーク " + (i + 1),
+        (old.marks[i] || "なし") + " → " + (now.marks[i] || "なし"),
+      ]);
+  const oldFilters = old.filters || [],
+    newFilters = now.filters || [],
+    remaining = oldFilters.slice();
+  for (const filter of newFilters) {
+    const index = remaining.findIndex(
+      (item) =>
+        item.id === filter.id &&
+        item.worksheet === filter.worksheet &&
+        item.type === filter.type,
+    );
+    if (index < 0) {
+      out.push(["フィルター設定", filter.field, filter.detail]);
+      continue;
+    }
+    const [before] = remaining.splice(index, 1);
+    if (before.detail !== filter.detail)
+      out.push([
+        "フィルター値変更",
+        filter.field,
+        before.detail + " → " + filter.detail,
+      ]);
+  }
+  for (const filter of remaining)
+    out.push(["フィルター解除", filter.field, filter.detail]);
+  const beforeSize = JSON.stringify(old.viewSize || null),
+    afterSize = JSON.stringify(now.viewSize || null);
+  if (beforeSize !== afterSize)
+    out.push([
+      "ビュー表示サイズ変更",
+      "ビュー",
+      (beforeSize === "null" ? "未設定" : beforeSize) +
+        " → " +
+        (afterSize === "null" ? "未設定" : afterSize),
+    ]);
+  return out;
+}
