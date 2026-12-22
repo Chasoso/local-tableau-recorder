@@ -1,5 +1,14 @@
 const el = (id) => document.getElementById(id),
   key = "recorder-v1";
+const isWindows = /Windows/i.test(navigator.userAgent),
+  installCommand = isWindows ? "Install.cmd" : "Install.command",
+  startCommand = isWindows ? "Start.cmd" : "Start.command",
+  openStartFolder = isWindows
+    ? "エクスプローラーでフォルダを開き、Start.cmdを実行してください。起動すると自動で記録を始めます。"
+    : "Finderで次のフォルダを開き、Start.commandを実行してください。起動すると自動で記録を始めます。",
+  copiedStartFolder = isWindows
+    ? "フォルダのパスをコピーしました。エクスプローラーのアドレスバーに貼り付けて Enter を押してください。"
+    : "フォルダのパスをコピーしました。Finderで ⌘⇧G を押して貼り付けてください。";
 let logs = [],
   shown = [],
   limit = 50,
@@ -169,7 +178,7 @@ async function copyStartFolder() {
   const folder = window.recorderStartFolder;
   if (!folder) {
     el("promptStatus").textContent =
-      "場所が未設定です。Install.command を再実行してください。";
+      `場所が未設定です。${installCommand} を再実行してください。`;
     return;
   }
   try {
@@ -190,8 +199,7 @@ async function copyStartFolder() {
       return;
     }
   }
-  el("promptStatus").textContent =
-    "フォルダのパスをコピーしました。Finderで ⌘⇧G を押して貼り付けてください。";
+  el("promptStatus").textContent = copiedStartFolder;
 }
 function csv() {
   const quote = (value) => {
@@ -215,7 +223,7 @@ async function exportFile(format) {
     : JSON.stringify(shown, null, 2);
   el("warn").textContent = "";
   try {
-    if (!window.recorderKey) throw Error("Install.command を実行してください");
+    if (!window.recorderKey) throw Error(`${installCommand} を実行してください`);
     const response = await fetch("http://127.0.0.1:48372/export", {
       method: "POST",
       headers: {
@@ -318,7 +326,7 @@ function observeSettings(token) {
   const status = el("extra");
   if (!window.recorderKey) {
     status.textContent =
-      "詳細記録は未設定です。Install.command を実行してください。";
+      `詳細記録は未設定です。${installCommand} を実行してください。`;
     return;
   }
   let last,
@@ -388,7 +396,7 @@ function observeSettings(token) {
     } catch {
       if (token === epoch)
         status.textContent =
-          "配置のみ記録中。詳細記録には Start.command を起動してください。";
+          `配置のみ記録中。詳細記録には ${startCommand} を起動してください。`;
     } finally {
       clearTimeout(timeout);
       busy = false;
@@ -644,16 +652,19 @@ el("toggle").onclick = async () => {
       return;
     }
     el("promptMessage").textContent = window.recorderKey
-      ? "Finderで次のフォルダを開き、Start.commandを実行してください。起動すると自動で記録を開始します。"
-      : "起動設定がありません。Install.commandを実行してください。";
+      ? openStartFolder
+      : `起動設定がありません。${installCommand}を実行してください。`;
+    el("startFolderLabel").textContent = `${startCommand} があるフォルダ`;
     el("startFolderPath").textContent =
       window.recorderStartFolder || "場所が未設定です";
     el("copyStartFolder").disabled = !window.recorderStartFolder;
     el("promptStatus").textContent = !window.recorderKey
       ? ""
       : window.recorderStartFolder
-        ? "Finderで ⌘⇧G を押し、コピーしたフォルダのパスを貼り付けます。"
-        : "場所が未設定です。Install.command を再実行してください。";
+        ? isWindows
+          ? "フォルダを開いたら Start.cmd をダブルクリックしてください。"
+          : "Finderで ⌘⇧G を押し、コピーしたフォルダのパスを貼り付けます。"
+        : `場所が未設定です。${installCommand} を再実行してください。`;
     el("startPrompt").hidden = false;
     el("copyStartFolder").focus();
     watchForHelper();

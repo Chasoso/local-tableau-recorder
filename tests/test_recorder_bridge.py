@@ -88,6 +88,32 @@ class StructureItemsTests(unittest.TestCase):
         self.assertNotEqual(row_a["state"], row_b["state"])
 
 
+class TableauRootTests(unittest.TestCase):
+    def test_windows_uses_local_app_data(self):
+        local = Path("profile") / "AppData" / "Local"
+        self.assertEqual(
+            recorder.tableau_root("nt", local_app_data=local, home=Path("profile")),
+            local / "Tableau",
+        )
+
+    def test_windows_falls_back_to_default_local_app_data(self):
+        home = Path("profile")
+        self.assertEqual(
+            recorder.tableau_root("nt", local_app_data="", home=home),
+            home / "AppData" / "Local" / "Tableau",
+        )
+
+    def test_macos_uses_application_support(self):
+        home = Path("profile")
+        self.assertEqual(
+            recorder.tableau_root("posix", home=home),
+            home / "Library" / "Application Support" / "Tableau",
+        )
+
+    def test_current_process_is_detected(self):
+        self.assertTrue(recorder.process_running(recorder.os.getpid()))
+
+
 class ExportEndpointTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -124,13 +150,17 @@ class ExportEndpointTests(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertRegex(result["filename"], r"^Tableau-[0-9TZ.]+\.csv$")
         self.assertEqual(path.read_bytes(), "\ufeffa,b\r\n1,2".encode("utf-8"))
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        if recorder.os.name != "nt":
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_json_export_is_saved_as_utf8(self):
         content = '[{"action":"配置","field":"Sales"}]'
         status, result = self.request({"format": "json", "content": content})
         self.assertEqual(status, 201)
-        self.assertEqual((Path(self.folder.name) / result["filename"]).read_text(), content)
+        self.assertEqual(
+            (Path(self.folder.name) / result["filename"]).read_text(encoding="utf-8"),
+            content,
+        )
 
     def test_export_requires_the_pairing_key(self):
         status, _ = self.request({"format": "csv", "content": "a,b"}, key="wrong")

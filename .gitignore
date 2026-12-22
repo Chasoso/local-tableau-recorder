@@ -4,4 +4,5 @@ __pycache__/
 dist/
 *.zip
 runtime/
+work/windows-installer-test/
 extension/local.tableau.recorder/content/pair.js
