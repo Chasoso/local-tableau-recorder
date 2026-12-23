@@ -7,7 +7,15 @@ ROOT = Path(__file__).resolve().parent
 VERSION = "1.5.1"
 PACKAGE = ROOT / "extension" / "local.tableau.recorder"
 OUTPUT = ROOT / "dist" / f"TableauRecorder-{VERSION}.zip"
-FILES = ("Install.command", "Start.command", "recorder_bridge.py", "README.md")
+FILES = (
+    "Install.command",
+    "Start.command",
+    "Install.cmd",
+    "Install.ps1",
+    "Start.cmd",
+    "recorder_bridge.py",
+    "README.md",
+)
 
 
 def main():

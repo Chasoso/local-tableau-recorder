@@ -6,7 +6,20 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 PORT = 48372
-ROOT = Path.home() / 'Library/Application Support/Tableau'
+
+def tableau_root(platform=None, local_app_data=None, home=None):
+    """Return Tableau's platform-specific application data root."""
+    platform = os.name if platform is None else platform
+    home = Path.home() if home is None else Path(home)
+    if platform == 'nt':
+        if local_app_data is None:
+            local_app_data = os.environ.get('LOCALAPPDATA')
+        if local_app_data:
+            return Path(local_app_data) / 'Tableau'
+        return home / 'AppData' / 'Local' / 'Tableau'
+    return home / 'Library' / 'Application Support' / 'Tableau'
+
+ROOT = tableau_root()
 SORTS = {'shelf-sort','shelf-sort-v2','single-value-per-nest-shelf-sort',
          'computed-sort','manual-sort','alphabetic-sort','natural-sort'}
 LABELS = {'sum':'合計','avg':'平均','average':'平均','median':'中央値','min':'最小','max':'最大',
@@ -107,6 +120,31 @@ def write_export(file_format, content, directory=None):
         return name
     raise OSError('保存先のファイル名を確保できません')
 
+def process_running(pid):
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        exit_code = wintypes.DWORD()
+        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))) and exit_code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
 def session():
     found=[]
     for folder in (ROOT/'Tableau/ExternalApi',ROOT/'ExternalApi'):
@@ -114,7 +152,7 @@ def session():
             try:
                 d=json.loads(file.read_text())
                 if d['schemaVersion']!=1 or str(d['pid'])!=file.stem or d['pid']<=0: continue
-                os.kill(d['pid'],0)
+                if not process_running(d['pid']): continue
                 u=urllib.parse.urlsplit(d['baseUrl'])
                 if u.scheme=='http' and u.hostname=='127.0.0.1' and u.port:
                     found.append((u.port,d['token'],d['instanceId']))
@@ -380,8 +418,8 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200,result)
     def do_POST(self):
         if self.path!='/export' or not self.authorized():
-            # Drain a bounded request body before closing. Otherwise macOS may
-            # reset the connection while the client is reading the 403 response.
+            # Drain a bounded request body before closing so the client can read
+            # the authorization response before the connection is closed.
             try: length = int(self.headers.get('Content-Length','0'))
             except ValueError: length = 0
             if 0 < length <= 32*1024*1024: self.rfile.read(length)
@@ -405,10 +443,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(path):
     key=Path(path).read_text().strip()
-    if not re.fullmatch('[a-f0-9]{64}',key): raise ValueError('Install.command を実行してください')
+    if not re.fullmatch('[a-f0-9]{64}',key): raise ValueError('インストーラーを実行してください')
     with HTTPServer(('127.0.0.1',PORT),Handler) as server:
         server.key=key.encode()
-        print('詳細記録の接続待ちです。Tableau で記録を開始してください。終了は Control+C。',flush=True)
+        print('詳細記録の接続待ちです。Tableau で記録を開始してください。終了は Ctrl+C。',flush=True)
         try: server.serve_forever()
         except KeyboardInterrupt: pass
 
