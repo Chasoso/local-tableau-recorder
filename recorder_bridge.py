@@ -1,11 +1,55 @@
 """Observe Tableau settings and write user-requested exports to Downloads."""
-import hashlib, hmac, http.client, json, os, re, secrets, urllib.parse
+import hashlib, hmac, http.client, json, math, os, re, secrets, tempfile, urllib.parse
 from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 PORT = 48372
+
+def normalize_stopwatch_state(value):
+    if not isinstance(value, dict):
+        raise ValueError('タイマー状態が不正です')
+    elapsed = value.get('elapsedMs')
+    started = value.get('startedAtMs')
+    visible = value.get('visible')
+    if (isinstance(elapsed, bool) or not isinstance(elapsed, (int, float))
+            or not math.isfinite(elapsed) or elapsed < 0 or elapsed > 3153600000000):
+        raise ValueError('計測時間が不正です')
+    if started is not None and (isinstance(started, bool)
+            or not isinstance(started, (int, float)) or not math.isfinite(started)
+            or started < 0 or started > 1000000000000000):
+        raise ValueError('開始時刻が不正です')
+    if not isinstance(visible, bool):
+        raise ValueError('表示状態が不正です')
+    return {'elapsedMs': elapsed, 'startedAtMs': started, 'visible': visible}
+
+def read_stopwatch_state(path):
+    try:
+        value = json.loads(Path(path).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError):
+        return None
+    try:
+        return normalize_stopwatch_state(value)
+    except ValueError:
+        return None
+
+def write_stopwatch_state(path, value):
+    path = Path(path)
+    state = normalize_stopwatch_state(value)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=path.name + '.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            json.dump(state, stream, separators=(',', ':'))
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
 
 def tableau_root(platform=None, local_app_data=None, home=None):
     """Return Tableau's platform-specific application data root."""
@@ -476,13 +520,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps(body).encode())
     def do_OPTIONS(self):
-        if self.path not in ('/state','/export'):
+        if self.path not in ('/state','/export','/stopwatch'):
             return self.respond(404,{})
         self.respond(200,{})
     def authorized(self):
         return (self.headers.get('Host')=='127.0.0.1:'+str(PORT)
                 and hmac.compare_digest(self.headers.get('X-Recorder-Key','').encode(),self.server.key))
     def do_GET(self):
+        if self.path == '/stopwatch':
+            if not self.authorized():
+                return self.respond(403,{})
+            self.respond(200,{'state':read_stopwatch_state(self.server.stopwatch_path)})
+            return
         if self.path!='/state' or not self.authorized():
             return self.respond(403,{})
         try: result=current()
@@ -490,6 +539,26 @@ class Handler(BaseHTTPRequestHandler):
         except Exception: return self.respond(503,{'error':'シート構造を取得できません'})
         self.respond(200,result)
     def do_POST(self):
+        if self.path == '/stopwatch':
+            try: length = int(self.headers.get('Content-Length','0'))
+            except ValueError: return self.respond(400,{'error':'リクエストを読み取れません'})
+            if not self.authorized():
+                if 0 < length <= 1024: self.rfile.read(length)
+                return self.respond(403,{})
+            if self.headers.get_content_type()!='application/json':
+                return self.respond(415,{'error':'JSON 形式で送信してください'})
+            if length<=0 or length>1024:
+                return self.respond(413,{'error':'タイマー状態が大きすぎます'})
+            try:
+                payload = json.loads(self.rfile.read(length))
+                state = normalize_stopwatch_state(payload)
+                write_stopwatch_state(self.server.stopwatch_path,state)
+            except (ValueError,TypeError,json.JSONDecodeError) as err:
+                return self.respond(400,{'error':str(err) or 'タイマー状態が不正です'})
+            except OSError:
+                return self.respond(500,{'error':'タイマー状態を保存できません'})
+            self.respond(200,{'state':state})
+            return
         if self.path!='/export' or not self.authorized():
             # Drain a bounded request body before closing so the client can read
             # the authorization response before the connection is closed.
@@ -519,6 +588,7 @@ def serve(path):
     if not re.fullmatch('[a-f0-9]{64}',key): raise ValueError('インストーラーを実行してください')
     with HTTPServer(('127.0.0.1',PORT),Handler) as server:
         server.key=key.encode()
+        server.stopwatch_path=Path(path).with_name('stopwatch.json')
         print('詳細記録の接続待ちです。Tableau で記録を開始してください。終了は Ctrl+C。',flush=True)
         try: server.serve_forever()
         except KeyboardInterrupt: pass

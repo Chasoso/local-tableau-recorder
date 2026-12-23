@@ -36,6 +36,7 @@
     section,
     nav,
     .tools,
+    .header-top,
     .top,
     .sub {
       display: flex;
@@ -141,9 +142,76 @@
     #state.live {
       color: #b3362a;
     }
+    .header-top {
+      min-height: 24px;
+      gap: 4px;
+    }
     #book {
-      margin-bottom: 6px;
+      flex: 1;
+      min-width: 0;
+      margin: 0;
       font-weight: 500;
+    }
+    #timerToggle,
+    .stopwatch button {
+      display: grid;
+      width: 23px;
+      height: 23px;
+      padding: 0;
+      place-items: center;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #555;
+    }
+    #timerToggle {
+      position: relative;
+      font-size: 15px;
+      line-height: 1;
+    }
+    #timerToggle[hidden] {
+      display: none;
+    }
+    #timerToggle[aria-expanded="true"],
+    .stopwatch button:hover:enabled {
+      background: #e7f1f8;
+      border-color: #92b5cd;
+    }
+    #timerToggle[data-running="true"] {
+      color: #b3362a;
+    }
+    #timerToggle[data-running="true"]::after {
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      width: 5px;
+      height: 5px;
+      border: 1px solid white;
+      border-radius: 50%;
+      background: #b3362a;
+      content: "";
+    }
+    .stopwatch {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      min-height: 24px;
+      margin-top: 3px;
+    }
+    #stopwatchPanel[hidden] {
+      display: none;
+    }
+    #stopwatchTime {
+      min-width: 4.3em;
+      padding-right: 2px;
+      color: #333;
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      text-align: right;
+    }
+    .stopwatch button {
+      width: 22px;
+      height: 22px;
+      font-size: 13px;
     }
     #note,
     #warn {
@@ -342,7 +410,15 @@
     </div>
   </div>
   <header>
-    <div id="book"></div>
+    <div class="header-top">
+      <div id="book"></div>
+      <button id="timerToggle" type="button" aria-label="タイマーを表示" aria-expanded="false" title="タイマーを表示">⏱</button>
+    </div>
+    <div id="stopwatchPanel" class="stopwatch" role="group" aria-label="ストップウォッチ" hidden>
+      <output id="stopwatchTime" role="timer" aria-live="off">00:00</output>
+      <button id="stopwatchControl" type="button" aria-label="計測開始" title="計測開始">▶</button>
+      <button id="stopwatchReset" type="button" aria-label="タイマーをリセット" title="タイマーをリセット">↺</button>
+    </div>
     <section>
       <span id="state">接続中</span
       ><button id="toggle" disabled>● 記録を開始</button

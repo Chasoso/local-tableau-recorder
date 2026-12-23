@@ -276,5 +276,80 @@ class ExportEndpointTests(unittest.TestCase):
         connection.close()
 
 
+class StopwatchEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.previous_port = recorder.PORT
+        self.server = recorder.HTTPServer(("127.0.0.1", 0), recorder.Handler)
+        recorder.PORT = self.server.server_port
+        self.server.key = b"stopwatch-test-key"
+        self.server.stopwatch_path = Path(self.folder.name) / "stopwatch.json"
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+        recorder.PORT = self.previous_port
+        self.folder.cleanup()
+
+    def request(self, method, payload=None, key="stopwatch-test-key"):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"X-Recorder-Key": key}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        connection.request(method, "/stopwatch", body=body, headers=headers)
+        response = connection.getresponse()
+        result = json.loads(response.read())
+        connection.close()
+        return response.status, result
+
+    def test_state_round_trips_and_is_private(self):
+        state = {"elapsedMs": 12000, "startedAtMs": None, "visible": True}
+        status, result = self.request("GET")
+        self.assertEqual((status, result), (200, {"state": None}))
+        status, result = self.request("POST", state)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["state"], state)
+        status, result = self.request("GET")
+        self.assertEqual(result["state"], state)
+        if recorder.os.name != "nt":
+            self.assertEqual(self.server.stopwatch_path.stat().st_mode & 0o777, 0o600)
+
+    def test_invalid_or_unauthorized_state_is_rejected(self):
+        state = {"elapsedMs": 1, "startedAtMs": None, "visible": False}
+        status, _ = self.request("POST", state, key="wrong")
+        self.assertEqual(status, 403)
+        status, _ = self.request(
+            "POST", {"elapsedMs": -1, "startedAtMs": None, "visible": False}
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(self.server.stopwatch_path.exists())
+
+    @unittest.skipIf(recorder.os.name == "nt", "Windows symlink setup needs elevation")
+    def test_state_write_replaces_symlink_without_following_it(self):
+        target = Path(self.folder.name) / "unrelated.json"
+        target.write_text("leave unchanged", encoding="utf-8")
+        self.server.stopwatch_path.symlink_to(target)
+        state = {"elapsedMs": 9000, "startedAtMs": None, "visible": True}
+        recorder.write_stopwatch_state(self.server.stopwatch_path, state)
+        self.assertEqual(target.read_text(encoding="utf-8"), "leave unchanged")
+        self.assertFalse(self.server.stopwatch_path.is_symlink())
+        self.assertEqual(
+            json.loads(self.server.stopwatch_path.read_text(encoding="utf-8")), state
+        )
+
+    def test_preflight_allows_stopwatch_storage(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+        connection.request("OPTIONS", "/stopwatch")
+        response = connection.getresponse()
+        response.read()
+        self.assertEqual(response.status, 200)
+        self.assertIn("POST", response.getheader("Access-Control-Allow-Methods"))
+        connection.close()
+
+
 if __name__ == "__main__":
     unittest.main()

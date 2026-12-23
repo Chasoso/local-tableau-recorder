@@ -245,5 +245,84 @@ function changes(old, now) {
     ]);
   return out;
 }
+function normalizeStopwatchState(value) {
+  const elapsed = Number(value?.elapsedMs);
+  const started = value?.startedAtMs;
+  const startedAtMs =
+    started == null ? null : Number.isFinite(Number(started)) ? Number(started) : null;
+  return {
+    elapsedMs: Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : 0,
+    startedAtMs,
+    visible: value?.visible === true,
+  };
+}
+function stopwatchElapsedMs(state, now = Date.now()) {
+  const current = normalizeStopwatchState(state);
+  return (
+    current.elapsedMs +
+    (current.startedAtMs === null
+      ? 0
+      : Math.max(0, Number(now) - current.startedAtMs))
+  );
+}
+function startStopwatch(state, now = Date.now()) {
+  const current = normalizeStopwatchState(state);
+  return current.startedAtMs === null
+    ? { ...current, startedAtMs: Number(now) }
+    : current;
+}
+function pauseStopwatch(state, now = Date.now()) {
+  const current = normalizeStopwatchState(state);
+  return current.startedAtMs === null
+    ? current
+    : { ...current, elapsedMs: stopwatchElapsedMs(current, now), startedAtMs: null };
+}
+function resetStopwatch(state) {
+  return { ...normalizeStopwatchState(state), elapsedMs: 0, startedAtMs: null };
+}
+function formatStopwatchElapsed(milliseconds) {
+  const seconds = Math.floor(Math.max(0, Number(milliseconds) || 0) / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = seconds % 60;
+  const two = (value) => String(value).padStart(2, "0");
+  return hours
+    ? `${two(hours)}:${two(minutes)}:${two(remainder)}`
+    : `${two(minutes)}:${two(remainder)}`;
+}
+async function registerTitleBarItem(tableau, displayName, iconContents, onClick) {
+  const ui = tableau?.extensions?.ui;
+  const targetMenu = tableau?.ApiMenuType?.DialogTitleBar ?? "dialog-title-bar";
+  const eventType = tableau?.TableauEventType?.MenuItemClicked;
+  const iconType = tableau?.MenuIconType?.Svg ?? "svg";
+  if (!ui?.appendMenuItemAsync || !eventType) return false;
+
+  let removeListener;
+  let itemId;
+  try {
+    removeListener = ui.addEventListener(eventType, (event) => {
+      if (itemId && event.target === targetMenu && event.menuItemId === itemId)
+        onClick();
+    });
+    itemId = await ui.appendMenuItemAsync(targetMenu, {
+      displayName,
+      icon: { type: iconType, contents: iconContents },
+    });
+  } catch {
+    // The shared cleanup below also handles registrations that throw.
+  }
+  if (itemId) return true;
+  removeListener?.();
+  return false;
+}
 if (typeof module !== "undefined" && module.exports)
-  module.exports = { settingChanges };
+  module.exports = {
+    settingChanges,
+    normalizeStopwatchState,
+    stopwatchElapsedMs,
+    startStopwatch,
+    pauseStopwatch,
+    resetStopwatch,
+    formatStopwatchElapsed,
+    registerTitleBarItem,
+  };

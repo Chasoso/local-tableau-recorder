@@ -1,6 +1,6 @@
 # Tableau 操作レコーダー
 
-Tableau Desktop のワークスペース拡張機能と、シート・ブック構造を読み取るローカル補助プログラムです。macOS と Windows の Tableau Desktop 2026.3.1 以降で動作します。拡張機能のUIにはTableau Extensions API 1.19.0-pre.10を同梱しています。
+Tableau Desktop のワークスペース拡張機能と、シート・ブック構造を読み取るローカル補助プログラムです。macOS と Windows の Tableau Desktop 2026.3.1 以降で動作します。拡張機能のUIにはTableau Extensions API 1.19.0-pre.10を同梱しています。Tableauのタイトルバーに追加される時計アイコンから、コンパクトなストップウォッチを表示できます。タイトルバーへの登録ができない環境では、パネル見出しに表示します。補助プログラム起動中は計測状態をリポジトリ内に保存し、Tableau再起動後も復元します。タイマーは操作履歴には含まれません。
 
 ## リポジトリ構成
 
@@ -19,6 +19,12 @@ Tableau Desktop のワークスペース拡張機能と、シート・ブック�
     py -3 -m py_compile recorder_bridge.py build_release.py
 
 macOSでは上記コマンドの `py -3` を `python3` に置き換えます。次の構文確認もできます。
+
+JavaScript の回帰テストは Node.js の組み込み `assert` を使います。
+
+    node tests/test_setting_changes.js
+    node tests/test_stopwatch.js
+    node tests/test_title_bar.js
 
     zsh -n Install.command Start.command
 
