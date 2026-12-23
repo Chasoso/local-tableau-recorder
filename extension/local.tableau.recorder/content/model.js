@@ -117,6 +117,47 @@ function describe(f) {
 function locationOf(f) {
   return f.place + " [" + f.pos + "]";
 }
+function settingChanges(old, next) {
+  const left = old.slice(),
+    right = next.slice(),
+    changes = [];
+  // Match the same field before using Tableau's positional keys. New encodings
+  // can be inserted before existing ones and shift those keys to another field.
+  for (const match of [
+    (a, b) => a.key === b.key && a.state === b.state && a.field === b.field,
+    (a, b) => a.field === b.field && a.kind === b.kind,
+    (a, b) => a.key === b.key,
+  ]) {
+    for (const b of [...right]) {
+      const index = left.findIndex((a) => match(a, b));
+      if (index < 0) continue;
+      const [a] = left.splice(index, 1);
+      right.splice(right.indexOf(b), 1);
+      if (a.state === b.state && a.field === b.field) continue;
+      const label = a.field === b.field ? b.field : a.field + " → " + b.field;
+      changes.push([
+        b.kind + "変更",
+        label,
+        a.detail === b.detail
+          ? b.detail + "（設定変更）"
+          : a.detail + " → " + b.detail,
+      ]);
+    }
+  }
+  for (const a of left)
+    changes.push([
+      a.kind + (a.kind === "並べ替え" ? "解除" : "削除"),
+      a.field,
+      a.detail,
+    ]);
+  for (const b of right)
+    changes.push([
+      b.kind + (b.kind === "並べ替え" ? "設定" : "追加"),
+      b.field,
+      b.detail,
+    ]);
+  return changes;
+}
 function changes(old, now) {
   const out = [],
     left = old.fields.slice(),
@@ -204,3 +245,5 @@ function changes(old, now) {
     ]);
   return out;
 }
+if (typeof module !== "undefined" && module.exports)
+  module.exports = { settingChanges };

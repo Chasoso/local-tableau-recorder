@@ -39,13 +39,19 @@ def exact_text(value, limit=8000):
     text = str('' if value is None else value).replace('\r\n','\n').replace('\r','\n').strip()
     return text if len(text) <= limit else text[:limit] + '…（省略）'
 
-def node_detail(node):
+def node_detail(node, captions=None):
     parts=[]
     text=exact_text(''.join(node.itertext()))
     if text: parts.append('文面・値: '+text)
     for item in node.iter():
-        attrs=sorted((k,v) for k,v in item.attrib.items()
-                     if k.lower() not in ('id','z-order'))
+        attrs=[]
+        for key,value in item.attrib.items():
+            if key.lower() in ('id','z-order'):
+                continue
+            if captions and key.lower() in ('field','column'):
+                value=field(value,captions)
+            attrs.append((key,value))
+        attrs=sorted(attrs)
         if attrs:
             parts.append(item.tag+': '+' / '.join(k+'='+exact_text(v,4000) for k,v in attrs))
     return exact_text(' ｜ '.join(parts)) or '設定あり'
@@ -53,14 +59,42 @@ def node_detail(node):
 def attribute_detail(values):
     return ' ｜ '.join(k+'='+exact_text(v,1500) for k,v in sorted(values.items()))
 
-def field(x):
-    name = x.rsplit('].[',1)[-1].strip('[]')
+def field_candidates(x):
+    value = str(x or '').strip()
+    if not value:
+        return ()
+    name = value.rsplit('].[',1)[-1].strip('[]')
+    candidates = [value, name]
+    parts = name.split(':')
+    if len(parts) >= 3:
+        candidates.append(':'.join(parts[1:-1]))
+    return tuple(dict.fromkeys(candidates))
+
+def field(x, captions=None):
+    candidates = field_candidates(x)
+    if captions:
+        for candidate in candidates:
+            if captions.get(candidate):
+                return captions[candidate]
+    name = str(x or '').rsplit('].[',1)[-1].strip('[]')
     parts = name.split(':')
     if len(parts)<3: return name
     title = ':'.join(parts[1:-1])
     return title if parts[0] in ('none','usr','attr') else label(parts[0])+'('+title+')'
 
-def extract(doc):
+def field_captions(sources):
+    candidates = {}
+    for _, datasource in sources:
+        for column in datasource.findall('column'):
+            caption = (column.get('caption') or '').strip()
+            if not caption:
+                continue
+            for candidate in field_candidates(column.get('name','')):
+                candidates.setdefault(candidate,set()).add(caption)
+    return {candidate: next(iter(names)) for candidate,names in candidates.items()
+            if len(names)==1}
+
+def extract(doc, captions=None):
     if b'<!DOCTYPE' in doc.upper(): raise ValueError()
     root = ET.fromstring(doc)
     if root.tag!='worksheet' or root.find('table') is None: raise ValueError()
@@ -69,26 +103,26 @@ def extract(doc):
         a=e.attrib
         if e.tag=='reference-line' and a.get('axis-column'):
             kind='リファレンスライン'
-            target=field(a['axis-column'])
+            target=field(a['axis-column'],captions)
             uid=a.get('id',a['axis-column'])
-            values=[label(a.get('formula','')),field(a.get('reference-parameter') or a.get('value-column','')),
+            values=[label(a.get('formula','')),field(a.get('reference-parameter') or a.get('value-column',''),captions),
                     label(a.get('scope',''))]
             if a.get('formula')=='constant':
-                values[1]=a.get('value') or a.get('constant-value') or node_detail(e)
+                values[1]=a.get('value') or a.get('constant-value') or node_detail(e,captions)
         elif e.tag in SORTS:
             col=a.get('dimension-to-sort') or a.get('column') or a.get('field')
             if not col: continue
             kind='並べ替え'
-            target=field(col)
+            target=field(col,captions)
             uid=col+'|'+a.get('shelf','')
-            by=field(a.get('measure-to-sort-by') or a.get('using',''))
+            by=field(a.get('measure-to-sort-by') or a.get('using',''),captions)
             values=[label(a.get('shelf','')),by+' 基準' if by else '',
                     label(a.get('direction','')),LABELS.get(e.tag,'')]
         else: continue
         # Keep only a session-local signature for opaque values like manual group order.
         raw=[(x.tag,sorted((k,v) for k,v in x.attrib.items() if k not in ('id','z-order')),
               (x.text or '').strip()) for x in e.iter()]
-        detail = node_detail(e) if kind == 'リファレンスライン' else ' / '.join(filter(None,values))
+        detail = node_detail(e,captions) if kind == 'リファレンスライン' else ' / '.join(filter(None,values))
         output.append(dict(kind=kind,field=target,key=signature(kind+uid),
                            state=signature(repr(raw)),detail=compact(detail) or '設定あり'))
     return output
@@ -190,6 +224,14 @@ STYLE_NAMES = {
     'mark-transparency': ('マークの透明度', '透明度'),
     'in-tooltip': ('ツールヒント', 'フィールドの表示'),
 }
+ENCODING_SETTINGS = {
+    'color': ('マークの色', 'パレット・範囲・段階設定'),
+    'size': ('マークサイズ', 'サイズ範囲・段階設定'),
+    'shape': ('マーク形状', '形状設定'),
+    'text': ('マークラベル', 'テキスト設定'),
+    'label': ('マークラベル', 'テキスト設定'),
+    'tooltip': ('マークツールヒント', 'ツールヒント設定'),
+}
 SAFE_VALUES = {'true': 'オン', 'false': 'オフ', 'on': 'オン', 'off': 'オフ',
                'auto': '自動', 'all': 'すべて', 'always': '常に表示', 'none': 'なし',
                'selected': '選択中', 'minmax': '最小・最大', 'sum': '合計',
@@ -205,6 +247,11 @@ def parse_document(doc):
 
 def structure_items(root, inventory, active_name, active_document=None, live_sources=None):
     rows = []
+    sources = live_sources if live_sources is not None else [
+        (source.get('name',''), source) for source in root.findall('datasources/datasource')
+    ]
+    captions = field_captions(sources)
+
     def add(kind, target, key, raw, detail, baseline=False):
         rows.append(dict(kind=kind, field=target, key=signature(repr((kind,key))),
                          state=signature(repr(raw)), detail=detail, baseline=baseline,
@@ -217,6 +264,7 @@ def structure_items(root, inventory, active_name, active_document=None, live_sou
 
     def inspect(node, scope, target, rule=''):
         siblings = {}
+        encoding_occurrences = {}
         for child in node:
             tag = child.tag
             a = child.attrib
@@ -230,7 +278,35 @@ def structure_items(root, inventory, active_name, active_document=None, live_sou
                 add('ビュー表示サイズ',target,(*key,('view-size',)),view_attrs,
                     attribute_detail(view_attrs))
             if tag.lower() in ('fit','fit-mode','view-fit','view-size','view-size-setting','zoom'):
-                add('ビュー表示サイズ',target,(*key,('view-size-node',)),shape(child),node_detail(child))
+                add('ビュー表示サイズ',target,(*key,('view-size-node',)),shape(child),node_detail(child,captions))
+            if tag == 'encoding':
+                channel = a.get('attr') or a.get('channel') or ''
+                # Tableau includes `type` on ordinary field encodings too. Treat it
+                # as field metadata so a shelf assignment does not create a second
+                # channel-settings event. Actual channel options (palette, range,
+                # stepped-color, etc.) remain detectable as non-core attributes.
+                if channel:
+                    channel_id = a.get('encoding-id') or a.get('id') or channel.lower()
+                    field_identity = a.get('field') or a.get('column','')
+                    occurrence_key = (channel_id, field_identity)
+                    channel_occurrence = encoding_occurrences.get(occurrence_key, 0)
+                    encoding_occurrences[occurrence_key] = channel_occurrence + 1
+                    core = {'attr','channel','field','column','encoding-id','id','name','type'}
+                    configurable = any(name not in core for name in a) or len(child) > 0
+                    if configurable:
+                        kind, fallback = ENCODING_SETTINGS.get(
+                            channel.lower(), ('マーク設定', 'エンコーディング設定'))
+                        target_field = field(a.get('field') or a.get('column',''),captions) or target
+                        setting_key = (*scope, ('encoding-channel',channel_id,
+                                                field_identity,channel_occurrence))
+                        identity = {'attr','channel','field','column','encoding-id','id','name'}
+                        settings = {
+                            'channel': channel.lower(),
+                            'attributes': sorted((name,value) for name,value in a.items()
+                                                 if name not in identity),
+                            'children': [shape(item) for item in child],
+                        }
+                        add(kind,target_field,setting_key,settings,node_detail(child,captions) or fallback)
             if tag == 'style-rule':
                 inspect(child,key,target,a.get('element','')); continue
             if tag == 'reference-line':
@@ -275,7 +351,7 @@ def structure_items(root, inventory, active_name, active_document=None, live_sou
                 add('ダッシュボード要素',a.get('name') or target,key,sorted(layout.items()),
                     attribute_detail(layout) or '配置・サイズ・表示')
             elif scope[0]=='dashboard' and tag.lower() in ('size','dashboard-size','device-layout','sizing'):
-                add('ダッシュボード表示サイズ',target,key,shape(child),node_detail(child))
+                add('ダッシュボード表示サイズ',target,key,shape(child),node_detail(child,captions))
             elif tag in ('color','shape','size','text','tooltip') and node.tag=='encodings':
                 if len(child) or any(k not in ('column','encoding-id','id','name') for k in a):
                     add('マークの割り当て',target,key,shape(child),'色・形・サイズ・テキスト・ツールヒント')
@@ -283,13 +359,13 @@ def structure_items(root, inventory, active_name, active_document=None, live_sou
                 continue
             elif tag in SETTING_NODES:
                 kind,detail = SETTING_NODES[tag]
-                add(kind,field(a.get('column','')) or target,key,shape(child),node_detail(child) or detail)
+                add(kind,field(a.get('column',''),captions) or target,key,shape(child),node_detail(child,captions) or detail)
                 continue
             elif 'total' in tag and tag not in ('tableau','subtotals'):
-                add('総計',target,key,shape(child),node_detail(child) or tag)
+                add('総計',target,key,shape(child),node_detail(child,captions) or tag)
                 continue
             elif tag in ('mark-sizing','mark-size'):
-                add('マークサイズ',target,key,shape(child),node_detail(child))
+                add('マークサイズ',target,key,shape(child),node_detail(child,captions))
                 continue
             inspect(child,key,target,rule)
 
@@ -300,7 +376,7 @@ def structure_items(root, inventory, active_name, active_document=None, live_sou
             sheet = active_document
         sheet_name = sheet.get('name','シート')
         baseline = active_document is not None and active_document.tag=='worksheet' and sheet_name==active_name
-        for item in extract(ET.tostring(sheet)):
+        for item in extract(ET.tostring(sheet),captions):
             item.update(baseline=baseline,scope='sheet')
             item['field'] = sheet_name+' / '+item['field']
             item['key'] = signature(sheet_name+'|'+item['key'])
@@ -325,22 +401,19 @@ def structure_items(root, inventory, active_name, active_document=None, live_sou
             for card in window.findall('.//card'):
                 if card.get('type') in ('title','caption'):
                     add('タイトル・キャプション',active_name,
-                        ('card',card.get('type')),shape(card),node_detail(card))
-    sources = live_sources if live_sources is not None else [
-        (source.get('name',''), source) for source in root.findall('datasources/datasource')
-    ]
+                        ('card',card.get('type')),shape(card),node_detail(card,captions))
     for name, datasource in sources:
         for column in datasource.findall('column'):
             a = column.attrib
             internal = a.get('name','')
-            title = a.get('caption') or field(internal)
+            title = a.get('caption') or field(internal,captions)
             key = (name,internal)
             calc = column.find('calculation')
             if datasource.get('name')=='Parameters' or 'param-domain-type' in a:
                 add('パラメーター値',title,key,a.get('value',''),
                     '現在値: '+compact(a.get('value','（値なし）')))
             if calc is not None:
-                add('計算フィールド',title,key,shape(calc),node_detail(calc))
+                add('計算フィールド',title,key,shape(calc),node_detail(calc,captions))
             defaults = tuple((k,v) for k,v in sorted(a.items()) if k in ('caption','datatype','role','type','default-format','aggregation','default-aggregation','semantic-role','hidden','default-sort'))
             setting_nodes = [shape(c) for c in column if c.tag in SORTS or c.tag in ('aliases','style','default-format')]
             add('フィールド定義',title,key,[defaults,setting_nodes],'名前・ロール・型・既定値')

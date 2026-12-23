@@ -281,46 +281,6 @@ function recordChanges(events) {
   );
   record([action, field, [detail, ...parts].join(" ｜ ")]);
 }
-function settingChanges(old, next) {
-  const left = old.slice(),
-    right = next.slice(),
-    changes = [];
-  // Match identical instances first, then edits. Some Tableau edits regenerate IDs.
-  for (const match of [
-    (a, b) => a.key === b.key && a.state === b.state && a.field === b.field,
-    (a, b) => a.key === b.key,
-    (a, b) => a.field === b.field && a.kind === b.kind,
-  ]) {
-    for (const b of [...right]) {
-      const index = left.findIndex((a) => match(a, b));
-      if (index < 0) continue;
-      const [a] = left.splice(index, 1);
-      right.splice(right.indexOf(b), 1);
-      if (a.state === b.state && a.field === b.field) continue;
-      const label = a.field === b.field ? b.field : a.field + " → " + b.field;
-      changes.push([
-        b.kind + "変更",
-        label,
-        a.detail === b.detail
-          ? b.detail + "（設定変更）"
-          : a.detail + " → " + b.detail,
-      ]);
-    }
-  }
-  for (const a of left)
-    changes.push([
-      a.kind + (a.kind === "並べ替え" ? "解除" : "削除"),
-      a.field,
-      a.detail,
-    ]);
-  for (const b of right)
-    changes.push([
-      b.kind + (b.kind === "並べ替え" ? "設定" : "追加"),
-      b.field,
-      b.detail,
-    ]);
-  return changes;
-}
 let lastBookSettings;
 function observeSettings(token) {
   const status = el("extra");

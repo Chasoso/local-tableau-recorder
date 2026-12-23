@@ -25,6 +25,7 @@ class StructureItemsTests(unittest.TestCase):
             <style><style-rule element="mark">
               <format attr="mark-labels-show" value="true"/>
               <format attr="mark-transparency" value="0.5"/>
+              <format attr="mark-color" value="#336699"/>
             </style-rule></style>
             <panes><pane id="0">
               <customized-label><formatted-text><run>Private label text</run></formatted-text></customized-label>
@@ -63,8 +64,106 @@ class StructureItemsTests(unittest.TestCase):
             "ツールヒント文面", "並べ替え", "リファレンスライン",
             "リファレンスバンド・分布", "箱ひげ図", "トレンドライン",
             "予測", "注釈", "マークサイズ", "フィルター条件",
+            "マークの色", "マークの透明度",
         }
         self.assertTrue(expected.issubset(kinds))
+
+    def test_color_encoding_palette_change_has_stable_identity(self):
+        inventory = {"worksheets": [{"id": "sheet-id", "name": "Sales"}]}
+        before = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <encodings><color column="[db].[sum:Sales:qk]"/></encodings>
+          <style><style-rule element="mark"><encoding attr="color"
+            field="[db].[sum:Sales:qk]" type="interpolated"
+            palette="blue_10_0" num-steps="5"/></style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        after = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <encodings><color column="[db].[sum:Sales:qk]"/></encodings>
+          <style><style-rule element="mark"><encoding attr="color"
+            field="[db].[sum:Sales:qk]" type="interpolated"
+            palette="orange_10_0" num-steps="5"/></style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        old = next(item for item in recorder.structure_items(before, inventory, "Sales")
+                   if item["kind"] == "マークの色")
+        new = next(item for item in recorder.structure_items(after, inventory, "Sales")
+                   if item["kind"] == "マークの色")
+        self.assertEqual(old["key"], new["key"])
+        self.assertNotEqual(old["state"], new["state"])
+        self.assertIn("blue_10_0", old["detail"])
+        self.assertIn("orange_10_0", new["detail"])
+
+    def test_plain_color_field_encoding_does_not_duplicate_field_assignment(self):
+        root = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <encodings><color column="[db].[sum:Sales:qk]"/></encodings>
+          <style><style-rule element="mark"><encoding attr="color"
+            field="[db].[sum:Sales:qk]" type="quantitative"/>
+          </style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        inventory = {"worksheets": [{"id": "sheet-id", "name": "Sales"}]}
+        items = recorder.structure_items(root, inventory, "Sales")
+        self.assertNotIn("マークの色", {item["kind"] for item in items})
+
+    def test_color_field_change_does_not_look_like_palette_change(self):
+        inventory = {"worksheets": [{"id": "sheet-id", "name": "Sales"}]}
+        before = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <style><style-rule element="mark"><encoding attr="color"
+            field="[db].[sum:Sales:qk]" type="interpolated"
+            palette="blue_10_0"/></style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        after = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <style><style-rule element="mark"><encoding attr="color"
+            field="[db].[sum:Profit:qk]" type="interpolated"
+            palette="blue_10_0"/></style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        old = next(item for item in recorder.structure_items(before, inventory, "Sales")
+                   if item["kind"] == "マークの色")
+        new = next(item for item in recorder.structure_items(after, inventory, "Sales")
+                   if item["kind"] == "マークの色")
+        self.assertNotEqual(old["key"], new["key"])
+        self.assertEqual(old["state"], new["state"])
+
+    def test_adding_color_encoding_keeps_existing_field_identity(self):
+        inventory = {"worksheets": [{"id": "sheet-id", "name": "Sales"}]}
+        before = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <style><style-rule element="mark">
+            <encoding attr="color" field="[db].[sum:Sales:qk]"
+              type="interpolated" palette="orange_10_0"/>
+          </style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        after = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <style><style-rule element="mark">
+            <encoding attr="color" field="[db].[usr:Profit Ratio:qk]"
+              type="interpolated" palette="blue_10_0"/>
+            <encoding attr="color" field="[db].[sum:Sales:qk]"
+              type="interpolated" palette="orange_10_0"/>
+          </style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        old_items = recorder.structure_items(before, inventory, "Sales")
+        new_items = recorder.structure_items(after, inventory, "Sales")
+        old_sales = next(item for item in old_items
+                         if item["kind"] == "マークの色" and item["field"] == "合計(Sales)")
+        new_sales = next(item for item in new_items
+                         if item["kind"] == "マークの色" and item["field"] == "合計(Sales)")
+        new_profit = next(item for item in new_items
+                          if item["kind"] == "マークの色" and item["field"] == "Profit Ratio")
+        self.assertEqual(old_sales["key"], new_sales["key"])
+        self.assertNotEqual(old_sales["key"], new_profit["key"])
+
+    def test_non_color_encoding_options_are_collected(self):
+        root = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <style><style-rule element="mark">
+            <encoding attr="size" field="[db].[sum:Sales:qk]"
+              type="quantitative" range-min="2" range-max="20"/>
+            <encoding attr="shape" field="[db].[none:Category:nk]"
+              shape-palette="tableau10"/>
+          </style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        inventory = {"worksheets": [{"id": "sheet-id", "name": "Sales"}]}
+        items = recorder.structure_items(root, inventory, "Sales")
+        by_kind = {item["kind"]: item for item in items}
+        self.assertIn("マークサイズ", by_kind)
+        self.assertIn("マーク形状", by_kind)
+        self.assertIn("range-min=2", by_kind["マークサイズ"]["detail"])
+        self.assertIn("shape-palette=tableau10", by_kind["マーク形状"]["detail"])
 
     def test_requested_content_is_available_in_history_details(self):
         items = self.items()
