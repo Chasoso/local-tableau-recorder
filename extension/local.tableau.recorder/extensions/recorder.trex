@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest manifest-version="0.1" xmlns="http://www.tableau.com/xml/extension_manifest">
-  <workspace-extension id="local.tableau.recorder.pane" extension-version="1.5.1">
+  <workspace-extension id="local.tableau.recorder.pane" extension-version="1.6.0">
     <default-locale>ja_JP</default-locale>
     <name resource-id="name"/>
     <description>Tableauのシート・ビュー・ダッシュボードにおける操作と設定の変化を端末内に記録します。</description>

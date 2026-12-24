@@ -1,5 +1,10 @@
 const el = (id) => document.getElementById(id),
-  key = "recorder-v1";
+  key = "recorder-v1",
+  stopwatchKey = "recorder-stopwatch-v1";
+const stopwatchIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="#666666">
+  <circle cx="8" cy="9.2" r="5.1" stroke-width="1.4"/>
+  <path stroke-width="1.5" stroke-linecap="square" d="M6 1.7h4M8 6v3l2.4 1.35M11.7 4.6l1.1-1.1"/>
+</svg>`;
 const isWindows = /Windows/i.test(navigator.userAgent),
   installCommand = isWindows ? "Install.cmd" : "Install.command",
   startCommand = isWindows ? "Start.cmd" : "Start.command",
@@ -20,11 +25,20 @@ let logs = [],
   ctx = {},
   startPending = false,
   promptWatch,
-  promptWatchBusy = false;
+  promptWatchBusy = false,
+  stopwatchTick;
+let stopwatchState, stopwatchRevision = 0;
 try {
   logs = JSON.parse(localStorage.getItem(key) || "[]");
 } catch {
   el("warn").textContent = "履歴を読み込めません。";
+}
+try {
+  stopwatchState = normalizeStopwatchState(
+    JSON.parse(localStorage.getItem(stopwatchKey) || "null"),
+  );
+} catch {
+  stopwatchState = normalizeStopwatchState(null);
 }
 const expanded = new WeakSet();
 function historyRow(r) {
@@ -106,6 +120,108 @@ function save() {
   el("manual").hidden = true;
   render();
 }
+function updateStopwatchDisplay() {
+  el("stopwatchTime").textContent = formatStopwatchElapsed(
+    stopwatchElapsedMs(stopwatchState),
+  );
+}
+function renderStopwatch() {
+  const running = stopwatchState.startedAtMs !== null;
+  const visible = stopwatchState.visible;
+  const toggle = el("timerToggle");
+  const control = el("stopwatchControl");
+  el("stopwatchPanel").hidden = !visible;
+  toggle.setAttribute("aria-expanded", String(visible));
+  toggle.dataset.running = String(running);
+  toggle.setAttribute("aria-label", visible ? "タイマーを隠す" : "タイマーを表示");
+  toggle.title = visible ? "タイマーを隠す" : "タイマーを表示";
+  control.textContent = running ? "Ⅱ" : "▶";
+  const controlLabel = running
+    ? "一時停止"
+    : stopwatchState.elapsedMs > 0
+      ? "計測再開"
+      : "計測開始";
+  control.setAttribute("aria-label", controlLabel);
+  control.title = controlLabel;
+  el("stopwatchReset").disabled = !running && stopwatchState.elapsedMs === 0;
+  updateStopwatchDisplay();
+  clearInterval(stopwatchTick);
+  stopwatchTick = undefined;
+  if (running && visible) stopwatchTick = setInterval(updateStopwatchDisplay, 250);
+}
+function saveStopwatch() {
+  stopwatchRevision++;
+  try {
+    localStorage.setItem(stopwatchKey, JSON.stringify(stopwatchState));
+  } catch {
+    el("warn").textContent = "タイマー状態を保存できません。";
+  }
+  renderStopwatch();
+  void writeStopwatchToHelper(stopwatchState);
+}
+function toggleStopwatchVisibility() {
+  stopwatchState = { ...stopwatchState, visible: !stopwatchState.visible };
+  saveStopwatch();
+}
+async function stopwatchRequest(method, state) {
+  if (!window.recorderKey) return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1200);
+  try {
+    const response = await fetch("http://127.0.0.1:48372/stopwatch", {
+      method,
+      headers: {
+        "X-Recorder-Key": window.recorderKey,
+        ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(method === "POST" ? { body: JSON.stringify(state) } : {}),
+      signal: controller.signal,
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    });
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+async function writeStopwatchToHelper(state) {
+  await stopwatchRequest("POST", state);
+}
+async function restoreStopwatchFromHelper() {
+  const revision = stopwatchRevision;
+  const result = await stopwatchRequest("GET");
+  if (!result || revision !== stopwatchRevision) return;
+  if (result.state == null) {
+    if (
+      stopwatchState.elapsedMs > 0 ||
+      stopwatchState.startedAtMs !== null ||
+      stopwatchState.visible
+    )
+      await writeStopwatchToHelper(stopwatchState);
+    return;
+  }
+  stopwatchState = normalizeStopwatchState(result.state);
+  try {
+    localStorage.setItem(stopwatchKey, JSON.stringify(stopwatchState));
+  } catch {}
+  renderStopwatch();
+}
+el("timerToggle").onclick = toggleStopwatchVisibility;
+el("stopwatchControl").onclick = () => {
+  stopwatchState =
+    stopwatchState.startedAtMs === null
+      ? startStopwatch(stopwatchState)
+      : pauseStopwatch(stopwatchState);
+  saveStopwatch();
+};
+el("stopwatchReset").onclick = () => {
+  stopwatchState = resetStopwatch(stopwatchState);
+  saveStopwatch();
+};
 function record(...entries) {
   if (!active || !entries.length) return;
   for (const [action, field, detail = ""] of entries)
@@ -217,6 +333,7 @@ function csv() {
 }
 async function exportFile(format) {
   const button = el(format);
+  const buttonLabel = button.querySelector(".action-label");
   const label = format.toUpperCase() + " 保存";
   const content = format === "csv"
     ? "\ufeff" + csv()
@@ -237,10 +354,10 @@ async function exportFile(format) {
     });
     const result = await response.json();
     if (!response.ok) throw Error(result.error || "保存できませんでした");
-    button.textContent = format.toUpperCase() + " 保存済み";
+    buttonLabel.textContent = format.toUpperCase() + " 保存済み";
     button.title = result.filename;
     setTimeout(() => {
-      button.textContent = label;
+      buttonLabel.textContent = label;
       button.title = label;
     }, 1800);
   } catch (error) {
@@ -252,6 +369,7 @@ for (const ext of ["csv", "json"])
   el(ext).onclick = () => exportFile(ext);
 el("copy").onclick = async () => {
   const box = el("manual");
+  const buttonLabel = el("copy").querySelector(".action-label");
   box.hidden = false;
   box.value = csv();
   box.select();
@@ -259,8 +377,8 @@ el("copy").onclick = async () => {
     if (!document.execCommand("copy"))
       await navigator.clipboard.writeText(box.value);
     box.hidden = true;
-    el("copy").textContent = "コピー済み";
-    setTimeout(() => (el("copy").textContent = "コピー"), 1500);
+    buttonLabel.textContent = "コピー済み";
+    setTimeout(() => (buttonLabel.textContent = "コピー"), 1500);
   } catch {
     box.focus();
     box.select();
@@ -280,46 +398,6 @@ function recordChanges(events) {
       : [type, target, value].join(" "),
   );
   record([action, field, [detail, ...parts].join(" ｜ ")]);
-}
-function settingChanges(old, next) {
-  const left = old.slice(),
-    right = next.slice(),
-    changes = [];
-  // Match identical instances first, then edits. Some Tableau edits regenerate IDs.
-  for (const match of [
-    (a, b) => a.key === b.key && a.state === b.state && a.field === b.field,
-    (a, b) => a.key === b.key,
-    (a, b) => a.field === b.field && a.kind === b.kind,
-  ]) {
-    for (const b of [...right]) {
-      const index = left.findIndex((a) => match(a, b));
-      if (index < 0) continue;
-      const [a] = left.splice(index, 1);
-      right.splice(right.indexOf(b), 1);
-      if (a.state === b.state && a.field === b.field) continue;
-      const label = a.field === b.field ? b.field : a.field + " → " + b.field;
-      changes.push([
-        b.kind + "変更",
-        label,
-        a.detail === b.detail
-          ? b.detail + "（設定変更）"
-          : a.detail + " → " + b.detail,
-      ]);
-    }
-  }
-  for (const a of left)
-    changes.push([
-      a.kind + (a.kind === "並べ替え" ? "解除" : "削除"),
-      a.field,
-      a.detail,
-    ]);
-  for (const b of right)
-    changes.push([
-      b.kind + (b.kind === "並べ替え" ? "設定" : "追加"),
-      b.field,
-      b.detail,
-    ]);
-  return changes;
 }
 let lastBookSettings;
 function observeSettings(token) {
@@ -462,10 +540,6 @@ function bind(reason) {
   const wb = ws.workbook,
     s = wb?.activeSheet;
   ctx = { book: wb?.name || "", sheet: s?.name || "" };
-  el("book").textContent =
-    [ctx.book, ctx.sheet].filter(Boolean).join(" / ") ||
-    "ブックを開いてください";
-  el("book").title = el("book").textContent;
   el("note").textContent = "";
   if (!active) return;
   record([reason, ctx.sheet || ctx.book || "ブックなし"]);
@@ -674,9 +748,18 @@ el("toggle").onclick = async () => {
   }
 };
 render();
+renderStopwatch();
+void restoreStopwatchFromHelper();
 (async () => {
   try {
     await tableau.extensions.initializeAsync();
+    const hasTitleBarTimer = await registerTitleBarItem(
+      tableau,
+      "ストップウォッチ",
+      stopwatchIcon,
+      toggleStopwatchVisibility,
+    );
+    el("timerToggle").hidden = hasTitleBarTimer;
     ws = tableau.extensions.workspaceContent;
     if (!ws) throw Error("workspaceContent がありません。");
     ws.addEventListener(tableau.TableauEventType.WorkbookChanged, () =>

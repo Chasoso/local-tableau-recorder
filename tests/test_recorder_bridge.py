@@ -25,6 +25,7 @@ class StructureItemsTests(unittest.TestCase):
             <style><style-rule element="mark">
               <format attr="mark-labels-show" value="true"/>
               <format attr="mark-transparency" value="0.5"/>
+              <format attr="mark-color" value="#336699"/>
             </style-rule></style>
             <panes><pane id="0">
               <customized-label><formatted-text><run>Private label text</run></formatted-text></customized-label>
@@ -63,8 +64,106 @@ class StructureItemsTests(unittest.TestCase):
             "ツールヒント文面", "並べ替え", "リファレンスライン",
             "リファレンスバンド・分布", "箱ひげ図", "トレンドライン",
             "予測", "注釈", "マークサイズ", "フィルター条件",
+            "マークの色", "マークの透明度",
         }
         self.assertTrue(expected.issubset(kinds))
+
+    def test_color_encoding_palette_change_has_stable_identity(self):
+        inventory = {"worksheets": [{"id": "sheet-id", "name": "Sales"}]}
+        before = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <encodings><color column="[db].[sum:Sales:qk]"/></encodings>
+          <style><style-rule element="mark"><encoding attr="color"
+            field="[db].[sum:Sales:qk]" type="interpolated"
+            palette="blue_10_0" num-steps="5"/></style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        after = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <encodings><color column="[db].[sum:Sales:qk]"/></encodings>
+          <style><style-rule element="mark"><encoding attr="color"
+            field="[db].[sum:Sales:qk]" type="interpolated"
+            palette="orange_10_0" num-steps="5"/></style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        old = next(item for item in recorder.structure_items(before, inventory, "Sales")
+                   if item["kind"] == "マークの色")
+        new = next(item for item in recorder.structure_items(after, inventory, "Sales")
+                   if item["kind"] == "マークの色")
+        self.assertEqual(old["key"], new["key"])
+        self.assertNotEqual(old["state"], new["state"])
+        self.assertIn("blue_10_0", old["detail"])
+        self.assertIn("orange_10_0", new["detail"])
+
+    def test_plain_color_field_encoding_does_not_duplicate_field_assignment(self):
+        root = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <encodings><color column="[db].[sum:Sales:qk]"/></encodings>
+          <style><style-rule element="mark"><encoding attr="color"
+            field="[db].[sum:Sales:qk]" type="quantitative"/>
+          </style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        inventory = {"worksheets": [{"id": "sheet-id", "name": "Sales"}]}
+        items = recorder.structure_items(root, inventory, "Sales")
+        self.assertNotIn("マークの色", {item["kind"] for item in items})
+
+    def test_color_field_change_does_not_look_like_palette_change(self):
+        inventory = {"worksheets": [{"id": "sheet-id", "name": "Sales"}]}
+        before = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <style><style-rule element="mark"><encoding attr="color"
+            field="[db].[sum:Sales:qk]" type="interpolated"
+            palette="blue_10_0"/></style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        after = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <style><style-rule element="mark"><encoding attr="color"
+            field="[db].[sum:Profit:qk]" type="interpolated"
+            palette="blue_10_0"/></style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        old = next(item for item in recorder.structure_items(before, inventory, "Sales")
+                   if item["kind"] == "マークの色")
+        new = next(item for item in recorder.structure_items(after, inventory, "Sales")
+                   if item["kind"] == "マークの色")
+        self.assertNotEqual(old["key"], new["key"])
+        self.assertEqual(old["state"], new["state"])
+
+    def test_adding_color_encoding_keeps_existing_field_identity(self):
+        inventory = {"worksheets": [{"id": "sheet-id", "name": "Sales"}]}
+        before = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <style><style-rule element="mark">
+            <encoding attr="color" field="[db].[sum:Sales:qk]"
+              type="interpolated" palette="orange_10_0"/>
+          </style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        after = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <style><style-rule element="mark">
+            <encoding attr="color" field="[db].[usr:Profit Ratio:qk]"
+              type="interpolated" palette="blue_10_0"/>
+            <encoding attr="color" field="[db].[sum:Sales:qk]"
+              type="interpolated" palette="orange_10_0"/>
+          </style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        old_items = recorder.structure_items(before, inventory, "Sales")
+        new_items = recorder.structure_items(after, inventory, "Sales")
+        old_sales = next(item for item in old_items
+                         if item["kind"] == "マークの色" and item["field"] == "合計(Sales)")
+        new_sales = next(item for item in new_items
+                         if item["kind"] == "マークの色" and item["field"] == "合計(Sales)")
+        new_profit = next(item for item in new_items
+                          if item["kind"] == "マークの色" and item["field"] == "Profit Ratio")
+        self.assertEqual(old_sales["key"], new_sales["key"])
+        self.assertNotEqual(old_sales["key"], new_profit["key"])
+
+    def test_non_color_encoding_options_are_collected(self):
+        root = ET.fromstring("""<workbook><worksheets><worksheet name="Sales"><table>
+          <style><style-rule element="mark">
+            <encoding attr="size" field="[db].[sum:Sales:qk]"
+              type="quantitative" range-min="2" range-max="20"/>
+            <encoding attr="shape" field="[db].[none:Category:nk]"
+              shape-palette="tableau10"/>
+          </style-rule></style>
+        </table></worksheet></worksheets></workbook>""")
+        inventory = {"worksheets": [{"id": "sheet-id", "name": "Sales"}]}
+        items = recorder.structure_items(root, inventory, "Sales")
+        by_kind = {item["kind"]: item for item in items}
+        self.assertIn("マークサイズ", by_kind)
+        self.assertIn("マーク形状", by_kind)
+        self.assertIn("range-min=2", by_kind["マークサイズ"]["detail"])
+        self.assertIn("shape-palette=tableau10", by_kind["マーク形状"]["detail"])
 
     def test_requested_content_is_available_in_history_details(self):
         items = self.items()
@@ -170,6 +269,81 @@ class ExportEndpointTests(unittest.TestCase):
     def test_preflight_allows_the_export_request(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
         connection.request("OPTIONS", "/export")
+        response = connection.getresponse()
+        response.read()
+        self.assertEqual(response.status, 200)
+        self.assertIn("POST", response.getheader("Access-Control-Allow-Methods"))
+        connection.close()
+
+
+class StopwatchEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.previous_port = recorder.PORT
+        self.server = recorder.HTTPServer(("127.0.0.1", 0), recorder.Handler)
+        recorder.PORT = self.server.server_port
+        self.server.key = b"stopwatch-test-key"
+        self.server.stopwatch_path = Path(self.folder.name) / "stopwatch.json"
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+        recorder.PORT = self.previous_port
+        self.folder.cleanup()
+
+    def request(self, method, payload=None, key="stopwatch-test-key"):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"X-Recorder-Key": key}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        connection.request(method, "/stopwatch", body=body, headers=headers)
+        response = connection.getresponse()
+        result = json.loads(response.read())
+        connection.close()
+        return response.status, result
+
+    def test_state_round_trips_and_is_private(self):
+        state = {"elapsedMs": 12000, "startedAtMs": None, "visible": True}
+        status, result = self.request("GET")
+        self.assertEqual((status, result), (200, {"state": None}))
+        status, result = self.request("POST", state)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["state"], state)
+        status, result = self.request("GET")
+        self.assertEqual(result["state"], state)
+        if recorder.os.name != "nt":
+            self.assertEqual(self.server.stopwatch_path.stat().st_mode & 0o777, 0o600)
+
+    def test_invalid_or_unauthorized_state_is_rejected(self):
+        state = {"elapsedMs": 1, "startedAtMs": None, "visible": False}
+        status, _ = self.request("POST", state, key="wrong")
+        self.assertEqual(status, 403)
+        status, _ = self.request(
+            "POST", {"elapsedMs": -1, "startedAtMs": None, "visible": False}
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(self.server.stopwatch_path.exists())
+
+    @unittest.skipIf(recorder.os.name == "nt", "Windows symlink setup needs elevation")
+    def test_state_write_replaces_symlink_without_following_it(self):
+        target = Path(self.folder.name) / "unrelated.json"
+        target.write_text("leave unchanged", encoding="utf-8")
+        self.server.stopwatch_path.symlink_to(target)
+        state = {"elapsedMs": 9000, "startedAtMs": None, "visible": True}
+        recorder.write_stopwatch_state(self.server.stopwatch_path, state)
+        self.assertEqual(target.read_text(encoding="utf-8"), "leave unchanged")
+        self.assertFalse(self.server.stopwatch_path.is_symlink())
+        self.assertEqual(
+            json.loads(self.server.stopwatch_path.read_text(encoding="utf-8")), state
+        )
+
+    def test_preflight_allows_stopwatch_storage(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+        connection.request("OPTIONS", "/stopwatch")
         response = connection.getresponse()
         response.read()
         self.assertEqual(response.status, 200)

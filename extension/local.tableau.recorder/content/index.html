@@ -14,6 +14,8 @@
       --soft: #f6f6f6;
       --green: #00b88a;
       --blue: #499eb8;
+      --panel-gutter: 10px;
+      --toolbar-gutter: 8px;
     }
     body {
       margin: 0;
@@ -31,11 +33,12 @@
       top: 0;
       z-index: 1;
       border-bottom: 1px solid var(--line);
-      padding: 8px 10px;
+      padding: 0 var(--panel-gutter) var(--toolbar-gutter);
     }
     section,
     nav,
     .tools,
+    .header-top,
     .top,
     .sub {
       display: flex;
@@ -69,6 +72,23 @@
     button:hover:enabled {
       background: #e7f1f8;
       border-color: #92b5cd;
+    }
+    .tools nav button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding-inline: 7px;
+    }
+    .action-icon {
+      width: 14px;
+      height: 14px;
+      flex: 0 0 auto;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.35;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
     :focus-visible {
       outline: 2px solid #387daa;
@@ -138,19 +158,92 @@
       color: #626262;
       margin-right: auto;
     }
+    header > section {
+      margin-top: var(--toolbar-gutter);
+      min-height: 26px;
+      align-items: center;
+    }
+    header > section button {
+      min-height: 26px;
+    }
     #state.live {
       color: #b3362a;
     }
-    #book {
-      margin-bottom: 6px;
-      font-weight: 500;
+    .header-top {
+      height: 0;
+      min-height: 0;
+      position: relative;
+      justify-content: flex-end;
+    }
+    #timerToggle,
+    .stopwatch button {
+      display: grid;
+      width: 23px;
+      height: 23px;
+      padding: 0;
+      place-items: center;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #555;
+    }
+    #timerToggle {
+      position: absolute;
+      top: -16px;
+      right: 0;
+      font-size: 15px;
+      line-height: 1;
+    }
+    #timerToggle[hidden] {
+      display: none;
+    }
+    #timerToggle[aria-expanded="true"],
+    .stopwatch button:hover:enabled {
+      background: #e7f1f8;
+      border-color: #92b5cd;
+    }
+    #timerToggle[data-running="true"] {
+      color: #b3362a;
+    }
+    #timerToggle[data-running="true"]::after {
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      width: 5px;
+      height: 5px;
+      border: 1px solid white;
+      border-radius: 50%;
+      background: #b3362a;
+      content: "";
+    }
+    .stopwatch {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      min-height: 24px;
+      margin-top: 3px;
+    }
+    #stopwatchPanel[hidden] {
+      display: none;
+    }
+    #stopwatchTime {
+      min-width: 4.3em;
+      padding-right: 2px;
+      color: #333;
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      text-align: right;
+    }
+    .stopwatch button {
+      width: 22px;
+      height: 22px;
+      font-size: 13px;
     }
     #note,
     #warn {
       color: #964914;
     }
     .tools {
-      padding: 8px 10px;
+      padding: var(--toolbar-gutter) var(--panel-gutter);
       gap: 5px;
     }
     nav {
@@ -238,8 +331,7 @@
       font-variant-numeric: tabular-nums;
     }
     .field,
-    .sub span,
-    #book {
+    .sub span {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -312,6 +404,15 @@
         padding-right: 7px;
       }
     }
+    @media (max-width: 300px) {
+      .tools nav button {
+        gap: 0;
+        padding-inline: 4px;
+      }
+      .tools nav .action-label {
+        display: none;
+      }
+    }
     @media (max-width: 280px) {
       header button {
         padding-inline: 4px;
@@ -342,7 +443,14 @@
     </div>
   </div>
   <header>
-    <div id="book"></div>
+    <div class="header-top">
+      <button id="timerToggle" type="button" aria-label="タイマーを表示" aria-expanded="false" title="タイマーを表示">⏱</button>
+    </div>
+    <div id="stopwatchPanel" class="stopwatch" role="group" aria-label="ストップウォッチ" hidden>
+      <output id="stopwatchTime" role="timer" aria-live="off">00:00</output>
+      <button id="stopwatchControl" type="button" aria-label="計測開始" title="計測開始">▶</button>
+      <button id="stopwatchReset" type="button" aria-label="タイマーをリセット" title="タイマーをリセット">↺</button>
+    </div>
     <section>
       <span id="state">接続中</span
       ><button id="toggle" disabled>● 記録を開始</button
@@ -361,9 +469,27 @@
         aria-label="履歴を検索"
       />
       <nav aria-label="検索結果の出力">
-        <button id="csv" title="CSV で保存">CSV 保存</button
-        ><button id="json" title="JSON で保存">JSON 保存</button
-        ><button id="copy" title="CSV をコピー">コピー</button>
+        <button id="csv" aria-label="CSV で保存" title="CSV で保存">
+          <svg class="action-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M3 1.75h6L13 5v9.25H3z" />
+            <path d="M9 1.75V5h4M5 7.5h6M5 9.5h6M5 11.5h6" />
+          </svg>
+          <span class="action-label">CSV 保存</span>
+        </button>
+        <button id="json" aria-label="JSON で保存" title="JSON で保存">
+          <svg class="action-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M3 1.75h6L13 5v9.25H3z" />
+            <path d="M9 1.75V5h4M6.5 7.3c-.7 0-.7.65-.7 1.1v.35c0 .5-.25.75-.7.95.45.2.7.45.7.95v.35c0 .45 0 1.1.7 1.1m3-4.8c.7 0 .7.65.7 1.1v.35c0 .5.25.75.7.95-.45.2-.7.45-.7.95v.35c0 .45 0 1.1-.7 1.1" />
+          </svg>
+          <span class="action-label">JSON 保存</span>
+        </button>
+        <button id="copy" aria-label="CSV をコピー" title="CSV をコピー">
+          <svg class="action-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M5 4V2.5h8v11H5z" />
+            <path d="M10.5 4H3v9h2" />
+          </svg>
+          <span class="action-label">コピー</span>
+        </button>
       </nav>
       <textarea hidden id="manual" readonly rows="5"></textarea>
     </div>
