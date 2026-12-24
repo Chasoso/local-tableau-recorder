@@ -333,6 +333,7 @@ function csv() {
 }
 async function exportFile(format) {
   const button = el(format);
+  const buttonLabel = button.querySelector(".action-label");
   const label = format.toUpperCase() + " 保存";
   const content = format === "csv"
     ? "\ufeff" + csv()
@@ -353,10 +354,10 @@ async function exportFile(format) {
     });
     const result = await response.json();
     if (!response.ok) throw Error(result.error || "保存できませんでした");
-    button.textContent = format.toUpperCase() + " 保存済み";
+    buttonLabel.textContent = format.toUpperCase() + " 保存済み";
     button.title = result.filename;
     setTimeout(() => {
-      button.textContent = label;
+      buttonLabel.textContent = label;
       button.title = label;
     }, 1800);
   } catch (error) {
@@ -368,6 +369,7 @@ for (const ext of ["csv", "json"])
   el(ext).onclick = () => exportFile(ext);
 el("copy").onclick = async () => {
   const box = el("manual");
+  const buttonLabel = el("copy").querySelector(".action-label");
   box.hidden = false;
   box.value = csv();
   box.select();
@@ -375,8 +377,8 @@ el("copy").onclick = async () => {
     if (!document.execCommand("copy"))
       await navigator.clipboard.writeText(box.value);
     box.hidden = true;
-    el("copy").textContent = "コピー済み";
-    setTimeout(() => (el("copy").textContent = "コピー"), 1500);
+    buttonLabel.textContent = "コピー済み";
+    setTimeout(() => (buttonLabel.textContent = "コピー"), 1500);
   } catch {
     box.focus();
     box.select();
@@ -538,10 +540,6 @@ function bind(reason) {
   const wb = ws.workbook,
     s = wb?.activeSheet;
   ctx = { book: wb?.name || "", sheet: s?.name || "" };
-  el("book").textContent =
-    [ctx.book, ctx.sheet].filter(Boolean).join(" / ") ||
-    "ブックを開いてください";
-  el("book").title = el("book").textContent;
   el("note").textContent = "";
   if (!active) return;
   record([reason, ctx.sheet || ctx.book || "ブックなし"]);
