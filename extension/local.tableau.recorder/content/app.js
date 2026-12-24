@@ -701,8 +701,16 @@ function beginRecording() {
   active = true;
   el("state").textContent = "● 記録中";
   el("state").classList.add("live");
-  el("toggle").textContent = "■ 記録を停止";
+  setRecordingButton(true);
   bind("開始");
+}
+function setRecordingButton(recording) {
+  const button = el("toggle");
+  const label = recording ? "記録を停止" : "記録を開始";
+  button.dataset.recording = String(recording);
+  button.querySelector(".header-action-label").textContent = label;
+  button.setAttribute("aria-label", label);
+  button.title = label;
 }
 el("cancelLaunch").onclick = closeStartPrompt;
 el("copyStartFolder").onclick = copyStartFolder;
@@ -713,7 +721,7 @@ el("toggle").onclick = async () => {
     lastBookSettings = undefined;
     el("state").textContent = "停止中";
     el("state").classList.remove("live");
-    el("toggle").textContent = "● 記録を開始";
+    setRecordingButton(false);
     bind("停止");
     return;
   }
