@@ -101,6 +101,42 @@
     #toggle {
       min-width: 99px;
     }
+    #toggle,
+    #clear {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+    }
+    .header-action-icon {
+      width: 14px;
+      height: 14px;
+      flex: 0 0 14px;
+    }
+    #toggle .header-action-icon {
+      fill: currentColor;
+      stroke: currentColor;
+      stroke-width: 1.3;
+    }
+    #toggle:not(:disabled)[data-recording="false"] .header-action-icon {
+      color: #b3362a;
+    }
+    #toggle .stop-square {
+      display: none;
+    }
+    #toggle[data-recording="true"] .record-dot {
+      display: none;
+    }
+    #toggle[data-recording="true"] .stop-square {
+      display: block;
+    }
+    #clear .header-action-icon {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.35;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
     #startPrompt[hidden] {
       display: none;
     }
@@ -409,8 +445,17 @@
         gap: 0;
         padding-inline: 4px;
       }
-      .tools nav .action-label {
+      .tools nav .action-label,
+      header > section .header-action-label {
         display: none;
+      }
+      header > section button {
+        min-width: 30px;
+        padding-inline: 7px;
+        gap: 0;
+      }
+      #toggle {
+        min-width: 30px;
       }
     }
     @media (max-width: 280px) {
@@ -419,7 +464,7 @@
         font-size: 11px;
       }
       #toggle {
-        min-width: 0;
+        min-width: 30px;
       }
       header section {
         gap: 3px;
@@ -453,8 +498,18 @@
     </div>
     <section>
       <span id="state">接続中</span
-      ><button id="toggle" disabled>● 記録を開始</button
-      ><button id="clear">履歴を消去</button>
+      ><button id="toggle" data-recording="false" disabled aria-label="記録を開始" title="記録を開始">
+        <svg class="header-action-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <circle class="record-dot" cx="8" cy="8" r="5.2" />
+          <rect class="stop-square" x="3.4" y="3.4" width="9.2" height="9.2" />
+        </svg>
+        <span class="header-action-label">記録を開始</span></button
+      ><button id="clear" aria-label="履歴を消去" title="履歴を消去">
+        <svg class="header-action-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <path d="M2.5 4h11M6 4V2.5h4V4m2.5 0-.6 10H4.1L3.5 4M6.5 6.5v5M9.5 6.5v5" />
+        </svg>
+        <span class="header-action-label">履歴を消去</span>
+      </button>
     </section>
     <small id="extra" role="status"></small>
     <div id="note"></div>
